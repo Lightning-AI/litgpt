@@ -1,5 +1,6 @@
 # Copyright Lightning AI. Licensed under the Apache License 2.0, see LICENSE file.
 
+import pytest
 import torch
 from transformers.models.gpt_neox.modeling_gpt_neox import GPTNeoXConfig, GPTNeoXRotaryEmbedding
 from transformers.models.gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb as apply_rotary_pos_emb_gptneo
@@ -276,6 +277,75 @@ def test_rope_gemma_3():
     ours_q_rot = apply_rope(queries, ours_cos, ours_sin)
     ours_k_rot = apply_rope(keys, ours_cos, ours_sin)
     theirs_q_rot, theirs_k_rot = apply_rotary_pos_emb(queries, keys, theirs_cos, theirs_sin)
+    torch.testing.assert_close(theirs_q_rot, ours_q_rot)
+    torch.testing.assert_close(theirs_k_rot, ours_k_rot)
+
+
+# See https://huggingface.co/Qwen/Qwen3-0.6B#processing-long-texts and
+# https://huggingface.co/deepseek-ai/DeepSeek-V3/blob/main/config.json for settings
+@torch.inference_mode()
+@pytest.mark.parametrize(
+    ("head_dim", "rope_theta", "our_rope_config"),
+    [
+        (128, 1_000_000, {"factor": 4.0, "beta_fast": 32.0, "beta_slow": 1.0, "original_max_seq_len": 32768}),
+        (
+            64,
+            10_000,
+            {
+                "factor": 40.0,
+                "beta_fast": 32.0,
+                "beta_slow": 1.0,
+                "original_max_seq_len": 4096,
+                "mscale": 1.0,
+                "mscale_all_dim": 0.8,
+            },
+        ),
+    ],
+)
+def test_rope_yarn(head_dim, rope_theta, our_rope_config):
+    their_rope_config = {
+        "rope_type": "yarn",
+        "original_max_position_embeddings": our_rope_config["original_max_seq_len"],
+        **{k: v for k, v in our_rope_config.items() if k != "original_max_seq_len"},
+    }
+    config = LlamaConfig(
+        head_dim=head_dim,
+        rope_theta=rope_theta,
+        rope_scaling=their_rope_config,
+        max_position_embeddings=int(our_rope_config["original_max_seq_len"] * our_rope_config["factor"]),
+    )
+
+    ##################################
+    # Compare cos and sin
+    ##################################
+    # transformer rope
+    rot_emb = LlamaRotaryEmbedding(config=config)
+    batch_size, seq_len = 1, 8192
+    qk_tensor = torch.randn(batch_size, seq_len, head_dim)
+    position_ids = torch.arange(seq_len, dtype=torch.long).unsqueeze(0)
+    theirs_cos, theirs_sin = rot_emb(qk_tensor, position_ids)
+
+    # our rope
+    ours_cos, ours_sin = build_rope_cache(seq_len, n_elem=head_dim, base=rope_theta, extra_config=our_rope_config)
+    ours_cos = ours_cos.unsqueeze(0)
+    ours_sin = ours_sin.unsqueeze(0)
+    torch.testing.assert_close(theirs_cos, ours_cos)
+    torch.testing.assert_close(theirs_sin, ours_sin)
+
+    ##################################
+    # Compare rotated tensors
+    ##################################
+    # Settings
+    num_heads = 4
+
+    # Dummy query and key tensors
+    torch.manual_seed(123)
+    queries = torch.randn(batch_size, num_heads, seq_len, head_dim)
+    keys = torch.randn(batch_size, num_heads, seq_len, head_dim)
+
+    ours_q_rot = apply_rope(queries, ours_cos, ours_sin)
+    ours_k_rot = apply_rope(keys, ours_cos, ours_sin)
+    theirs_q_rot, theirs_k_rot = apply_rotary_pos_emb_llama(queries, keys, theirs_cos, theirs_sin)
     torch.testing.assert_close(theirs_q_rot, ours_q_rot)
     torch.testing.assert_close(theirs_k_rot, ours_k_rot)
 
