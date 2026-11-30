@@ -396,6 +396,15 @@ class QwQ(ChatML):
         )
 
 
+class QwQ_32B(ChatML):
+    def __init__(self):
+        super().__init__()
+
+    def apply(self, prompt: str, *, sys_prompt: str | None = None, **kwargs: str) -> str:
+        system = f"<|im_start|>system\n{sys_prompt}<|im_end|>\n" if sys_prompt is not None else ""
+        return f"{system}<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n<think>\n"
+
+
 class Qwen3(ChatML):
     def __init__(self):
         super().__init__()
@@ -443,6 +452,7 @@ prompt_styles: dict[str, type[PromptStyle]] = {
     "qwen2.5": Qwen2_5,
     "qwen2.5-math": Qwen2_5_Math,
     "qwq": QwQ,
+    "qwq-32b": QwQ_32B,
     "qwen3": Qwen3,
     "smollm2": SmolLM2,
     "salamandra": Salamandra,
@@ -502,6 +512,8 @@ def model_name_to_prompt_style(model_name: str) -> PromptStyle:
         return Qwen2_5_Math()
     if re.search(r"Qwen2\.5-.*", model_name):
         return Qwen2_5()
+    if re.search(r"(?:^|/)QwQ-32B$", model_name):
+        return QwQ_32B()
     if re.search(r"QwQ-.*", model_name):
         return QwQ()
     if re.search(r"Qwen3-.*", model_name):
