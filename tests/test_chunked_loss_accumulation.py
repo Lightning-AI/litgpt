@@ -17,6 +17,29 @@ def as_chunks(logits, chunked_head):
     return list(logits.split(128, dim=1)) if chunked_head else logits
 
 
+@pytest.mark.parametrize("dtypes", [(torch.float16, torch.float64), (torch.float64, torch.float16)])
+def test_mixed_chunk_loss_preserves_promoted_dtype_and_gradients(dtypes):
+    chunks = [torch.zeros(1, 2, 7, dtype=dtype, requires_grad=True) for dtype in dtypes]
+    reference_chunks = [chunk.detach().clone().requires_grad_() for chunk in chunks]
+    targets = torch.tensor([[0, 3, 4, 6]])
+    reference_losses = [
+        F.cross_entropy(chunk.flatten(0, 1), target.flatten(), reduction="none")
+        for chunk, target in zip(reference_chunks, targets.split(2, dim=1))
+    ]
+    expected = torch.cat(reference_losses).mean()
+
+    actual = chunked_cross_entropy(chunks, targets, chunk_size=2)
+
+    assert actual.dtype == expected.dtype == torch.float64
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, chunks),
+        torch.autograd.grad(expected, reference_chunks),
+        rtol=0,
+        atol=0,
+    )
+
+
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("chunked_head", [False, True])
 @pytest.mark.parametrize("masked", [False, True])
