@@ -88,7 +88,8 @@ litgpt pretrain pythia-14m \
 
 &nbsp;
 > [!TIP]
-> Use the `litgpt pretrain --data.help TextFiles` command to list additional dataset options.
+> Set `--data.preprocessing_num_workers 2` to tokenize the input files with at most two processes.
+> `--data.num_workers` controls the data loaders used during training. Run `litgpt pretrain --data.help TextFiles` to list the dataset options.
 &nbsp;
 
 

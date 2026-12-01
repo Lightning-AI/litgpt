@@ -1,5 +1,7 @@
 import json
+from unittest.mock import patch
 
+import pytest
 import torch
 from litdata import TokensLoader, optimize
 from torch.utils._pytree import tree_map
@@ -30,6 +32,27 @@ def fake_chunk(path, data):
         chunk_bytes="200MB",
         item_loader=TokensLoader(),
     )
+
+
+@pytest.mark.parametrize(
+    ("limit", "cpus", "expected"),
+    [(2, 8, [2, 1]), (None, 8, [3, 1]), (None, 1, [1, 1]), (None, None, [1, 1])],
+)
+def test_textfiles_preprocessing_workers(tmp_path, limit, cpus, expected):
+    for i in range(4):
+        (tmp_path / f"{i}.txt").touch()
+    data = TextFiles(tmp_path, num_workers=0, preprocessing_num_workers=limit)
+    data.connect(tokenizer=Tokenizer(), max_seq_length=2)
+
+    with patch("litgpt.data.text_files.os.cpu_count", return_value=cpus), patch("litdata.optimize") as optimize:
+        data.prepare_data()
+
+    assert [call.kwargs["num_workers"] for call in optimize.call_args_list] == expected
+
+
+def test_textfiles_invalid_preprocessing_workers(tmp_path):
+    with pytest.raises(ValueError, match="preprocessing_num_workers"):
+        TextFiles(tmp_path, preprocessing_num_workers=0)
 
 
 def test_textfiles_datamodule(tmp_path):
