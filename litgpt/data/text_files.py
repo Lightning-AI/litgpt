@@ -30,6 +30,8 @@ class TextFiles(DataModule):
     """The seed to use for shuffling the dataset."""
     num_workers: int = 4
     """The number of workers to use for data loading."""
+    preprocessing_num_workers: int | None = None
+    """Maximum number of workers for tokenizing text files. Defaults to the CPU count minus one, with a minimum of one."""
 
     tokenizer: Tokenizer | None = field(default=None, init=False, repr=False)
     batch_size: int = field(default=1, init=False, repr=False)
@@ -37,6 +39,8 @@ class TextFiles(DataModule):
 
     def __post_init__(self) -> None:
         super().__init__()
+        if self.preprocessing_num_workers is not None and self.preprocessing_num_workers < 1:
+            raise ValueError("preprocessing_num_workers must be at least 1")
         self.out_path_train = self.train_data_path / "train"
         if self.val_data_path is None:
             self.out_path_val = self.train_data_path / "val"
@@ -65,8 +69,9 @@ class TextFiles(DataModule):
             val_files, *train_files = train_files
             val_files = [val_files]
 
-        # It's ok to use almost all CPUs here because this runs in a single process
-        num_workers = os.cpu_count() - 1
+        num_workers = self.preprocessing_num_workers
+        if num_workers is None:
+            num_workers = max(1, (os.cpu_count() or 1) - 1)
         use_workers = min(num_workers, len(train_files))
         if not Path(self.out_path_train).is_dir():
             validate_tokenizer(self.tokenizer)
