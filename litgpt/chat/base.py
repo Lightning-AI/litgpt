@@ -35,6 +35,7 @@ def generate(
     top_k: int | None = None,
     top_p: float = 1.0,
     stop_tokens: tuple[list[int], ...] = (),
+    use_kv_cache: bool = True,
 ) -> Iterator[torch.Tensor]:
     """Takes a conditioning sequence (prompt) as input and continues to generate as many tokens as possible.
 
@@ -59,6 +60,7 @@ def generate(
             For more details, see https://arxiv.org/abs/1904.09751
             or https://huyenchip.com/2024/01/16/sampling.html#top_p
         stop_tokens: If specified, stop generating any more token once one of this list is generated.
+        use_kv_cache: Reuse attention keys and values between tokens.
     """
     from litgpt.generate.base import generate_fn
 
@@ -72,6 +74,7 @@ def generate(
         top_k=top_k,
         top_p=top_p,
         stop_tokens=stop_tokens,
+        use_kv_cache=use_kv_cache,
     )
 
 

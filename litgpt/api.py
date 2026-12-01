@@ -458,6 +458,27 @@ class LLM(torch.nn.Module):
         self.fabric = fabric
         self.preprocessor.device = fabric.device
 
+    def _prepare_kv_cache(self, max_returned_tokens: int) -> None:
+        if not self.kv_cache_initialized:
+            if self.fabric is not None:
+                device = self.fabric.device
+            else:
+                device = self.preprocessor.device
+            self.model.set_kv_cache(batch_size=1, max_seq_length=max_returned_tokens, device=device)
+            self.kv_cache_initialized = True
+
+        # Dynamically grow the kv cache size if necessary
+        if not self.fixed_kv_cache_size and self.prev_generated_seq_length < max_returned_tokens:
+            tmp_device = self.model.mask_cache.device
+            self.model.clear_kv_cache()
+            self.model.set_kv_cache(batch_size=1, max_seq_length=max_returned_tokens, device=tmp_device)
+
+        else:
+            for block in self.model.transformer.h:
+                block.attn.kv_cache.reset_parameters()
+
+        self.prev_generated_seq_length = max_returned_tokens
+
     @torch.inference_mode()
     def generate(
         self,
@@ -469,6 +490,7 @@ class LLM(torch.nn.Module):
         top_p: float = 1.0,
         return_as_token_ids: bool = False,
         stream: bool = False,
+        use_kv_cache: bool = True,
     ) -> str | torch.Tensor:
         """
         Takes a conditioning sequence (prompt) as input and continues to generate as many tokens as requested.
@@ -499,6 +521,8 @@ class LLM(torch.nn.Module):
             stream: If True, returns a generator that yields tokens as they are generated.
                 At the moment, this setting is slower and may use more memory than the non-streaming version.
                 We plan to resolve this in the future.
+            use_kv_cache: Reuse attention keys and values between tokens. Set to False to recompute the full
+                prefix at each step without allocating a KV cache. Previously allocated caches remain available.
         """
         if self.model is None:
             raise AttributeError(
@@ -509,25 +533,8 @@ class LLM(torch.nn.Module):
         prompt_length = input_ids.size(0)
         max_returned_tokens = prompt_length + max_new_tokens
 
-        if not self.kv_cache_initialized:
-            if self.fabric is not None:
-                device = self.fabric.device
-            else:
-                device = self.preprocessor.device
-            self.model.set_kv_cache(batch_size=1, max_seq_length=max_returned_tokens, device=device)
-            self.kv_cache_initialized = True
-
-        # Dynamically grow the kv cache size if necessary
-        if not self.fixed_kv_cache_size and self.prev_generated_seq_length < max_returned_tokens:
-            tmp_device = self.model.mask_cache.device
-            self.model.clear_kv_cache()
-            self.model.set_kv_cache(batch_size=1, max_seq_length=max_returned_tokens, device=tmp_device)
-
-        else:
-            for block in self.model.transformer.h:
-                block.attn.kv_cache.reset_parameters()
-
-        self.prev_generated_seq_length = max_returned_tokens
+        if use_kv_cache:
+            self._prepare_kv_cache(max_returned_tokens)
         self.model.eval()
 
         def iterator():
@@ -538,6 +545,7 @@ class LLM(torch.nn.Module):
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
+                use_kv_cache=use_kv_cache,
                 stop_tokens=([self.preprocessor.tokenizer.eos_id],),
             )
             if return_as_token_ids:
@@ -557,6 +565,7 @@ class LLM(torch.nn.Module):
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
+                use_kv_cache=use_kv_cache,
                 eos_id=self.preprocessor.tokenizer.eos_id,
                 include_prompt=False,
             )
