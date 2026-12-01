@@ -16,6 +16,7 @@ from transformers.models.gpt_neox import GPTNeoXConfig, GPTNeoXForCausalLM
 from transformers.models.llama import LlamaConfig, LlamaForCausalLM
 from transformers.models.mixtral import MixtralConfig, MixtralForCausalLM
 from transformers.models.olmo import OlmoConfig, OlmoForCausalLM
+from transformers.models.olmo2 import Olmo2Config, Olmo2ForCausalLM
 from transformers.models.phi.configuration_phi import PhiConfig
 from transformers.models.phi.modeling_phi import PhiForCausalLM
 from transformers.models.phi3.configuration_phi3 import Phi3Config
@@ -31,6 +32,7 @@ from litgpt.scripts.convert_lit_checkpoint import (
     copy_weights_gemma_3,
     copy_weights_gpt_neox,
     copy_weights_llama,
+    copy_weights_olmo2,
     copy_weights_phi,
     copy_weights_qwen_2_5,
     qkv_reassemble,
@@ -679,6 +681,45 @@ def test_against_original_qwen_2_5(model_name, device, dtype):
     assert x.size(1) == T
     ours_y = ours_model(x)
     theirs_y = theirs_model(x)["logits"].to(dtype)  # HF converts logits to float
+    torch.testing.assert_close(ours_y, theirs_y)
+
+
+@torch.inference_mode()
+def test_against_olmo2():
+    T = 20
+    ours_config = Config.from_name(
+        "OLMo-2-1124-7B", block_size=T, n_layer=2, n_head=4, n_embd=32, intermediate_size=86, n_query_groups=4
+    )
+    theirs_config = Olmo2Config(
+        vocab_size=ours_config.padded_vocab_size,
+        hidden_size=ours_config.n_embd,
+        head_dim=ours_config.head_size,
+        num_attention_heads=ours_config.n_head,
+        num_hidden_layers=ours_config.n_layer,
+        intermediate_size=ours_config.intermediate_size,
+        max_position_embeddings=ours_config.block_size,
+        rms_norm_eps=ours_config.norm_eps,
+        num_key_value_heads=ours_config.n_query_groups,
+        rope_theta=ours_config.rope_base,
+        attention_bias=ours_config.attn_bias,
+    )
+
+    ours_model = GPT(ours_config)
+    # random norm weights, so that a wrong name mapping changes the output
+    for name, param in ours_model.named_parameters():
+        if "norm" in name:
+            torch.nn.init.normal_(param, mean=1.0, std=0.2)
+    ours_state_dict = ours_model.state_dict()
+    theirs_state_dict = {}
+    copy_weights_olmo2(ours_config, theirs_state_dict, ours_state_dict)
+    theirs_model = Olmo2ForCausalLM(theirs_config)
+    keys = theirs_model.load_state_dict(theirs_state_dict, strict=False)
+    assert not keys.unexpected_keys
+    assert not keys.missing_keys
+
+    x = torch.randint(low=0, high=ours_config.padded_vocab_size, size=(T,)).unsqueeze(0)
+    ours_y = ours_model(x)
+    theirs_y = theirs_model(x)["logits"]
     torch.testing.assert_close(ours_y, theirs_y)
 
 
