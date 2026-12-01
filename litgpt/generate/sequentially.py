@@ -41,12 +41,12 @@ def sequential(model: GPT, root: torch.device, max_seq_length: int, devices: int
         )
 
     # Dictates where each block should be instantiated
+    sizes = chunk_sizes(model.config.n_layer, devices)
     mapping = layer_to_device(
         model,
         chunk_on=Block,
-        chunk_sizes=chunk_sizes(model.config.n_layer, devices),
+        chunk_sizes=sizes,
     )
-    num_layers_per_device = {i: sum(1 for v in mapping.values() if v == i) for i in range(devices)}
 
     # materialize each block on the appropriate device
     with tqdm(total=len(mapping), desc="Moving submodules") as pbar:
@@ -77,18 +77,11 @@ def sequential(model: GPT, root: torch.device, max_seq_length: int, devices: int
     replace_device(model, replace=torch.device("cpu"), by=root)
 
     if devices > 1:
-        # install hooks to move layer inputs/output between devices
-        for layer_num, (path, target_index) in enumerate(mapping.items()):
-            submodule = model.get_submodule(path)
-            if layer_num >= num_layers_per_device[target_index]:
-                # we need to move the block input on the boundaries between devices
-                # and also on every non-root device because the RoPE and mask cache is shared
-                # TODO: the second case could be optimized and then we would only need this hook for
-                # `layer_num in [layers_per_rank * i - 1 for i in range(1, devices + 1)]`
-                target_device = torch.device(root.type, target_index)
-                submodule.register_forward_pre_hook(partial(move_block_input, target_device))
-            if layer_num == model.config.n_layer - 1:
-                submodule.register_forward_hook(partial(move_block_output, root))
+        # Within a shard all blocks share this forward's RoPE, mask and position tensors.
+        model._shard_starts = {
+            start: torch.device(root.type, i) for i, start in enumerate(itertools.accumulate(sizes[:-1]), start=1)
+        }
+        model.transformer.h[-1].register_forward_hook(partial(move_block_output, root))
 
     return model
 
@@ -112,12 +105,6 @@ def layer_to_device(
     _devices = [[d] * cs for d, cs in enumerate(chunk_sizes)]
     devices = [d for lst in _devices for d in lst]
     return OrderedDict(zip(hits, devices))
-
-
-def move_block_input(device: torch.device, module: torch.nn.Module, ins):
-    """``forward_pre_hook`` to move a Block's input before forward."""
-    # during inference, none of the inputs are None: x, cos, sin, mask, input_pos
-    return tuple(t.to(device) if torch.is_tensor(t) else t for t in ins)
 
 
 def move_block_output(device: torch.device, module: torch.nn.Module, ins, outs) -> torch.Tensor:

@@ -20,6 +20,8 @@ from litgpt.scripts.convert_hf_checkpoint import qkv_reassemble
 
 
 class GPT(nn.Module):
+    _shard_starts: dict[int, torch.device] | None = None
+
     def __init__(self, config: Config) -> None:
         super().__init__()
         assert config.padded_vocab_size is not None
@@ -156,7 +158,15 @@ class GPT(nn.Module):
         if self.config.scale_embeddings:
             x = x * torch.tensor(self.config.n_embd**0.5, dtype=x.dtype)
 
+        shard_starts = self._shard_starts
         for block_idx, block in enumerate(self.transformer.h):
+            if shard_starts is not None and block_idx in shard_starts:
+                device = shard_starts[block_idx]
+                x, cos, sin = x.to(device), cos.to(device), sin.to(device)
+                if mask is not None:
+                    mask = mask.to(device)
+                if input_pos is not None:
+                    input_pos = input_pos.to(device)
             if self.config.rope_indices is not None:
                 x = block(
                     x,

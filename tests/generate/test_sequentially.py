@@ -251,14 +251,30 @@ def test_model_forward_hooks():
         "transformer.h.5.attn.kv_cache.k": "cuda:1",
         "transformer.h.5.attn.kv_cache.v": "cuda:1",
     }
-    assert hooks == {
-        "transformer.h.3": [("forward_pre_hook", "move_block_input", (torch.device(type="cuda", index=1),), {})],
-        "transformer.h.4": [("forward_pre_hook", "move_block_input", (torch.device(type="cuda", index=1),), {})],
-        "transformer.h.5": [
-            ("forward_pre_hook", "move_block_input", (torch.device(type="cuda", index=1),), {}),
-            ("forward_hook", "move_block_output", (torch.device(type="cuda", index=0),), {}),
-        ],
-    }
+    assert model._shard_starts == {3: torch.device("cuda:1")}
+    assert hooks == {"transformer.h.5": [("forward_hook", "move_block_output", (torch.device("cuda:0"),), {})]}
+
+
+@_RunIf(min_cuda_gpus=2)
+@torch.inference_mode()
+def test_uneven_shards_match_single_device():
+    root = torch.device("cuda:0")
+    config = Config.from_name("pythia-14m", n_layer=3, block_size=8, rope_local_base_freq=1000, rope_indices=[0, 1, 0])
+    reference = GPT(config).to(root).eval()
+    sharded = GPT(config).eval()
+    sharded.load_state_dict(reference.state_dict())
+    reference.set_kv_cache(batch_size=1, device=root)
+    sequential(sharded, root, max_seq_length=8, devices=2)
+
+    prompt = torch.tensor([[1, 2, 3]], device=root)
+    torch.testing.assert_close(sharded(prompt), reference(prompt))
+    positions = torch.arange(3, device=root)
+    torch.testing.assert_close(sharded(prompt, positions, 3), reference(prompt, positions, 3))
+    position = positions[-1:].clone()
+    for token in (4, 5):
+        position.add_(1)
+        idx = torch.tensor([[token]], device=root)
+        torch.testing.assert_close(sharded(idx, position, token), reference(idx, position, token))
 
 
 root = Path(__file__).parent.parent.resolve()
