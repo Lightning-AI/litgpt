@@ -83,7 +83,7 @@ optional-dependencies.test = [
   "pytest-rerunfailures>=14",
   "pytest-timeout>=2.3.1",
 ]
-urls.documentation = "https://github.com/lightning-AI/litgpt/tutorials"
+urls.documentation = "https://github.com/Lightning-AI/litgpt/tree/main/tutorials"
 urls.homepage = "https://github.com/lightning-AI/litgpt"
 scripts.litgpt = "litgpt.__main__:main"
 
