@@ -661,6 +661,24 @@ class LLaMAMoE(litgpt.model.LLaMAMoE):
 
 def merge_lora_weights(model: GPT) -> None:
     """Merge LoRA weights into the full-rank weights to speed up inference."""
+    storage_counts: dict[tuple[torch.device, int], int] = {}
+    for _, param in model.named_parameters(remove_duplicate=False):
+        if param.device.type != "meta" and param.numel() > 0:
+            key = (param.device, param.untyped_storage().data_ptr())
+            storage_counts[key] = storage_counts.get(key, 0) + 1
+
     for module in model.modules():
         if isinstance(module, LoRALinear):
+            will_merge = (
+                module.r > 0
+                and not module.merged
+                and (not isinstance(module, LoRAQKVLinear) or any(module.enable_lora))
+            )
+            if will_merge:
+                weight = module.linear.weight
+                if weight.device.type != "meta" and weight.numel() > 0 and weight.data.dtype != torch.uint8:
+                    key = (weight.device, weight.untyped_storage().data_ptr())
+                    if storage_counts.get(key, 0) > 1:
+                        storage_counts[key] -= 1
+                        module.linear.weight = nn.Parameter(weight.detach().clone(), requires_grad=weight.requires_grad)
             module.merge()
