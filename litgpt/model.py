@@ -195,6 +195,7 @@ class GPT(nn.Module):
 
             has_llama3 = any(param in self.config.rope_adjustments for param in llama3_params)
             has_yarn = any(param in self.config.rope_adjustments for param in yarn_params)
+            has_longrope = any(param in self.config.rope_adjustments for param in ("short_factor", "long_factor"))
 
             if has_llama3 and has_yarn:
                 raise ValueError(
@@ -202,8 +203,21 @@ class GPT(nn.Module):
                     "and YaRN parameters (beta_fast, beta_slow). These are mutually exclusive."
                 )
 
+            # LongRoPE (Phi-3 and Phi-4-mini)
+            if has_longrope:
+                longrope_required_params = ["factor", "short_factor", "long_factor", "original_max_seq_len"]
+                missing_params = [
+                    param for param in longrope_required_params if param not in self.config.rope_adjustments
+                ]
+                if missing_params:
+                    raise ValueError(
+                        f"The following LongRoPE parameters are missing in rope_adjustments: {', '.join(missing_params)}. "
+                        "All LongRoPE parameters must be specified together."
+                    )
+                extra_config = {name: self.config.rope_adjustments[name] for name in longrope_required_params}
+
             # Llama3-style RoPE
-            if has_llama3:
+            elif has_llama3:
                 adjusted_params_required = ["factor", "low_freq_factor", "high_freq_factor", "original_max_seq_len"]
                 params_present = [param in self.config.rope_adjustments for param in adjusted_params_required]
                 if all(params_present):
@@ -967,10 +981,32 @@ def build_rope_cache(
     # Initialize attention scaling factor (modified for YaRN)
     attention_scaling = 1.0
 
+    # Per-position inverse frequencies, only used by LongRoPE
+    position_theta = None
+
     if extra_config is not None:
         factor = extra_config["factor"]
+        if "short_factor" in extra_config:
+            # LongRoPE, as in Hugging Face's `_compute_longrope_parameters`: the inverse frequencies are divided
+            # by `short_factor` up to `original_max_seq_len` and by `long_factor` beyond it, and cos/sin are
+            # scaled by an attention factor at every position.
+            original_max_seq_len = extra_config["original_max_seq_len"]
+            inv_freq_shape = torch.arange(0, n_elem, 2, device=device).float() / n_elem
+            short_factor = torch.tensor(extra_config["short_factor"], dtype=torch.float32, device=device)
+            long_factor = torch.tensor(extra_config["long_factor"], dtype=torch.float32, device=device)
+            if short_factor.numel() != n_elem // 2 or long_factor.numel() != n_elem // 2:
+                raise ValueError(
+                    f"LongRoPE factors must have {n_elem // 2} entries, got {short_factor.numel()} (short) and"
+                    f" {long_factor.numel()} (long)."
+                )
+            theta = 1.0 / (short_factor * base**inv_freq_shape)
+            long_theta = 1.0 / (long_factor * base**inv_freq_shape)
+            if factor > 1.0:
+                attention_scaling = math.sqrt(1 + math.log(factor) / math.log(original_max_seq_len))
+            is_long = torch.arange(seq_len, device=device) >= original_max_seq_len
+            position_theta = torch.where(is_long.unsqueeze(-1), long_theta, theta)
         # Check YaRN first (has beta_fast/beta_slow)
-        if "beta_fast" in extra_config or "beta_slow" in extra_config:
+        elif "beta_fast" in extra_config or "beta_slow" in extra_config:
             # YaRN-style RoPE scaling
             beta_fast = extra_config["beta_fast"]
             beta_slow = extra_config["beta_slow"]
@@ -1045,7 +1081,10 @@ def build_rope_cache(
     seq_idx = torch.arange(seq_len, device=device).float() / condense_ratio
 
     # Calculate the product of position index and $\theta_i$
-    idx_theta = torch.outer(seq_idx, theta).repeat(1, 2)
+    if position_theta is None:
+        idx_theta = torch.outer(seq_idx, theta).repeat(1, 2)
+    else:
+        idx_theta = (seq_idx.unsqueeze(-1) * position_theta).repeat(1, 2)
     # If `n_elem` is odd, the final dimension of `idx_theta` has size
     # `n_elem + 1`, so need to cut something off.
     # Due to a current bug in Hugging Face, in the case `n_elem == 1`, we leave

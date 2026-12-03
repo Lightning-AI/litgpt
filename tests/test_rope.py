@@ -1,5 +1,6 @@
 # Copyright Lightning AI. Licensed under the Apache License 2.0, see LICENSE file.
 
+import pytest
 import torch
 from transformers.models.gpt_neox.modeling_gpt_neox import GPTNeoXConfig, GPTNeoXRotaryEmbedding
 from transformers.models.gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb as apply_rotary_pos_emb_gptneo
@@ -7,6 +8,7 @@ from transformers.models.llama.configuration_llama import LlamaConfig
 from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding
 from transformers.models.llama.modeling_llama import apply_rotary_pos_emb as apply_rotary_pos_emb_llama
 
+from litgpt.config import Config
 from litgpt.model import apply_rope, build_rope_cache
 
 
@@ -300,3 +302,49 @@ def test_rope_cos_sin_shapes_if_rope_n_elem_is_odd():
     required_shape = (seq_len, rope_n_elem + 1)
     assert ours_cos.shape == required_shape
     assert ours_sin.shape == required_shape
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize(
+    "model_name", ["Phi-3-mini-128k-instruct", "Phi-3.5-mini-instruct", "Phi-4-mini-instruct", "Phi-4-mini-reasoning"]
+)
+def test_rope_phi_longrope(model_name):
+    from transformers.models.phi3.configuration_phi3 import Phi3Config
+    from transformers.models.phi3.modeling_phi3 import Phi3RotaryEmbedding
+
+    ours_config = Config.from_name(model_name)
+    adjustments = ours_config.rope_adjustments
+    original_max_seq_len = adjustments["original_max_seq_len"]
+    their_config = Phi3Config(
+        hidden_size=ours_config.n_embd,
+        num_attention_heads=ours_config.n_head,
+        head_dim=ours_config.head_size,
+        partial_rotary_factor=ours_config.rotary_percentage,
+        rope_theta=ours_config.rope_base,
+        max_position_embeddings=int(adjustments["factor"] * original_max_seq_len),
+        original_max_position_embeddings=original_max_seq_len,
+        rope_scaling={
+            "type": "longrope",
+            "short_factor": adjustments["short_factor"],
+            "long_factor": adjustments["long_factor"],
+        },
+    )
+    rot_emb = Phi3RotaryEmbedding(config=their_config)
+
+    seq_len = original_max_seq_len + 64
+    ours_cos, ours_sin = build_rope_cache(
+        seq_len, n_elem=ours_config.rope_n_elem, base=ours_config.rope_base, extra_config=adjustments
+    )
+    x = torch.randn(1, 1, ours_config.rope_n_elem)
+
+    # Up to the original context length, Hugging Face uses the short factors
+    position_ids = torch.arange(original_max_seq_len).unsqueeze(0)
+    theirs_cos, theirs_sin = rot_emb(x, position_ids)
+    torch.testing.assert_close(ours_cos[:original_max_seq_len], theirs_cos[0])
+    torch.testing.assert_close(ours_sin[:original_max_seq_len], theirs_sin[0])
+
+    # Beyond it, the long factors
+    position_ids = torch.arange(seq_len).unsqueeze(0)
+    theirs_cos, theirs_sin = rot_emb(x, position_ids)
+    torch.testing.assert_close(ours_cos[original_max_seq_len:], theirs_cos[0, original_max_seq_len:])
+    torch.testing.assert_close(ours_sin[original_max_seq_len:], theirs_sin[0, original_max_seq_len:])
