@@ -213,7 +213,10 @@ def main(
     model = torch.compile(model)
     model = fabric.setup(model)
 
-    extra_kwargs = {"fused": fabric.device.type == "cuda"}
+    # Fused optimizers unscale gradients inside `step()`, which Fabric cannot combine with
+    # `fabric.clip_gradients` when the precision plugin uses a gradient scaler (e.g. "16-mixed").
+    fused = fabric.device.type == "cuda" and getattr(fabric.strategy.precision, "scaler", None) is None
+    extra_kwargs = {"fused": fused}
     optimizer = instantiate_torch_optimizer(optimizer, model.parameters(), **extra_kwargs)
     optimizer = fabric.setup_optimizers(optimizer)
 
