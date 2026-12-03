@@ -62,6 +62,7 @@ jobs:
     needs: build
     if: startsWith(github.event.ref, 'refs/tags') || github.event_name == 'release'
     runs-on: ubuntu-latest
+    environment: release
     timeout-minutes: 5
     permissions:
       id-token: write
