@@ -554,7 +554,8 @@ def convert_lit_checkpoint(checkpoint_dir: Path, output_dir: Path) -> None:
 
     if "falcon" in config.name:
         copy_fn = partial(copy_weights_falcon, config)
-    elif config.name.startswith("Gemma-2"):
+    elif config.name.startswith("Gemma-2-"):
+        # the trailing "-" keeps Gemma 1 checkpoints such as "Gemma-2b" on the Llama-style copier below
         copy_fn = partial(copy_weights_gemma_2, config)
     elif config.name.startswith("Gemma-3"):
         copy_fn = partial(copy_weights_gemma_3, config)

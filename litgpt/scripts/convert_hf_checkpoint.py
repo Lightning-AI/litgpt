@@ -800,7 +800,8 @@ def convert_hf_checkpoint(
 
     if "falcon" in model_name:
         copy_fn = partial(copy_weights_falcon, config)
-    elif model_name.lower().startswith("gemma-2"):
+    elif model_name.lower().startswith("gemma-2-"):
+        # the trailing "-" keeps Gemma 1 checkpoints such as "gemma-2b" on the Llama-style copier below
         qkv_weights = {}
         copy_fn = partial(copy_weights_gemma_2, qkv_weights)
     elif model_name.lower().startswith("gemma-3"):

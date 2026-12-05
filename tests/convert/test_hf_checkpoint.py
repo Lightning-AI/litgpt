@@ -137,6 +137,35 @@ def test_convert_hf_checkpoint_r1_distill_qwen(tmp_path, model_name):
     assert Config.from_file(tmp_path / "model_config.yaml").name == "R1-Distill-Qwen-1.5B"
 
 
+@pytest.mark.parametrize(
+    ("model_name", "expected_norm"),
+    (
+        # Gemma 1 names also start with "gemma-2" ("gemma-2b"), but Gemma 1 has no pre/post feed-forward norms:
+        # its `post_attention_layernorm` is the pre-MLP norm and must land in `norm_2`
+        ("gemma-2b", "norm_2"),
+        ("gemma-2b-it", "norm_2"),
+        ("Gemma-2-2b", "post_attention_norm"),
+    ),
+)
+def test_convert_hf_checkpoint_gemma_post_attention_layernorm(tmp_path, model_name, expected_norm):
+    (tmp_path / "foo.bin").touch()
+    hf_weights = {
+        "model.embed_tokens.weight": torch.rand((10, 10)),
+        "model.layers.0.input_layernorm.weight": torch.rand(10),
+        "model.layers.0.post_attention_layernorm.weight": torch.rand(10),
+    }
+    with mock.patch("litgpt.scripts.convert_hf_checkpoint.lazy_load", return_value=hf_weights):
+        convert_hf_checkpoint(checkpoint_dir=tmp_path, model_name=model_name)
+
+    state_dict = torch.load(tmp_path / "lit_model.pth")
+    layer_0 = {k for k in state_dict if k.startswith("transformer.h.0.")}
+    assert layer_0 == {"transformer.h.0.norm_1.weight", f"transformer.h.0.{expected_norm}.weight"}
+    torch.testing.assert_close(
+        state_dict[f"transformer.h.0.{expected_norm}.weight"],
+        hf_weights["model.layers.0.post_attention_layernorm.weight"],
+    )
+
+
 def test_qkv_reassemble():
     # MHA
     config = Config(n_embd=4, n_head=4)
