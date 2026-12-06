@@ -99,6 +99,23 @@ def test_from_checkpoint(tmp_path):
     assert config.n_layer == 2
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        # https://huggingface.co/garage-bAInd/Platypus2-70B/blob/main/config.json: num_key_value_heads=8
+        ("Platypus2-70B", {"n_head": 64, "n_query_groups": 8}),
+        # https://huggingface.co/mistralai/Mixtral-8x22B-v0.1/blob/main/config.json: vocab_size=32000
+        ("Mixtral-8x22B-v0.1", {"padded_vocab_size": 32000, "vocab_size": 32000}),
+        # https://huggingface.co/mistralai/Mixtral-8x22B-Instruct-v0.1/blob/main/config.json: vocab_size=32768
+        ("Mixtral-8x22B-Instruct-v0.1", {"padded_vocab_size": 32768, "vocab_size": 32768}),
+    ],
+)
+def test_config_matches_hf_checkpoint_shapes(name, expected):
+    """These values set tensor shapes, so a mismatch makes the converted HF checkpoint fail to load."""
+    config = Config.from_name(name)
+    assert {key: getattr(config, key) for key in expected} == expected
+
+
 @pytest.mark.parametrize("head_size", [None, 128])
 def test_head_size(head_size):
     config = Config(head_size)
