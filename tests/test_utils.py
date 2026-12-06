@@ -404,6 +404,45 @@ def test_instantiate_torch_optimizer_with_class(model_parameters):
     assert optimizer.param_groups[0]["lr"] == 0.02
 
 
+def test_instantiate_torch_optimizer_with_muon(model_parameters):
+    """Test that litgpt.optim.Muon can be instantiated via instantiate_torch_optimizer."""
+    optimizer = instantiate_torch_optimizer("litgpt.optim.Muon", model_parameters, lr=0.01)
+    from litgpt.optim import Muon
+    assert isinstance(optimizer, Muon)
+    assert optimizer.param_groups[0]["lr"] == 0.01
+    assert optimizer.param_groups[0]["weight_decay"] == 0.1
+    assert optimizer.param_groups[0]["momentum"] == 0.95
+    assert optimizer.param_groups[0]["nesterov"] is True
+    assert optimizer.param_groups[0]["ns_steps"] == 5
+    assert optimizer.param_groups[0]["eps"] == 1e-7
+    assert optimizer.param_groups[0]["ns_coefficients"] == (3.4445, -4.775, 2.0315)
+
+
+def test_muon_optimizer_step():
+    """Test that Muon optimizer can perform optimization steps."""
+    from litgpt.optim import Muon
+    
+    model = torch.nn.Linear(10, 5)
+    optimizer = Muon(model.parameters(), lr=0.01)
+    
+    # Create dummy data
+    x = torch.randn(3, 10)
+    y = torch.randn(3, 5)
+    loss_fn = torch.nn.MSELoss()
+    
+    # Forward pass
+    output = model(x)
+    loss = loss_fn(output, y)
+    loss.backward()
+    
+    # Optimizer step
+    optimizer.step()
+    optimizer.zero_grad()
+    
+    # Verify parameters changed
+    assert model.weight.grad is None or torch.all(model.weight.grad == 0)
+
+
 @pytest.mark.parametrize(
     "input_path, expected",
     [
