@@ -469,7 +469,7 @@ def copy_weights_phi(
         if progress_per_file is not None:
             pbar.update(progress_per_file)
 
-    if "lm_head.weight" not in state_dict and config.name.startswith("Phi-4"):
+    if "lm_head.weight" not in state_dict and phi_ties_word_embeddings(config):
         state_dict["lm_head.weight"] = state_dict["transformer.wte.weight"]
 
     for i in list(qkv_weights):
@@ -742,6 +742,16 @@ def qkv_reassemble(
     k = torch.cat(ks)
     v = torch.cat(vs)
     return torch.cat((q, k, v))
+
+
+def phi_ties_word_embeddings(config: Config) -> bool:
+    """Whether the Hugging Face checkpoint of a Phi model ties `lm_head` to the input embeddings.
+
+    Only the Phi-4-mini checkpoints set `tie_word_embeddings=True` and ship without an `lm_head.weight`.
+    Phi-1.5, Phi-2, Phi-3, Phi-3.5, Phi-4, Phi-4-reasoning and Phi-4-reasoning-plus all store a separate,
+    untied `lm_head.weight` that has to be kept when converting in either direction.
+    """
+    return config.name.lower().startswith("phi-4-mini")
 
 
 def layer_template(layer_name: str, num_matches: int = 1) -> tuple[str, int]:

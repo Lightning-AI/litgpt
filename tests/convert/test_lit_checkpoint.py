@@ -351,6 +351,72 @@ def test_against_hf_phi_3(model_name):
 
 
 @torch.inference_mode()
+@pytest.mark.parametrize(
+    ("model_name", "tie_word_embeddings"),
+    (
+        ("phi-4", False),
+        ("Phi-4-reasoning", False),
+        ("Phi-4-reasoning-plus", False),
+        ("Phi-4-mini-instruct", True),
+        ("Phi-4-mini-reasoning", True),
+    ),
+)
+def test_against_hf_phi_4(model_name, tie_word_embeddings):
+    # Phi-4, Phi-4-reasoning and Phi-4-reasoning-plus ship a separate `lm_head.weight`
+    # (`tie_word_embeddings=False`); only the Phi-4-mini checkpoints tie it to the embeddings.
+    ours_config = Config.from_name(
+        model_name,
+        padded_vocab_size=10000,
+        n_layer=2,
+        n_head=4,
+        n_query_groups=2,
+        n_embd=256,
+        head_size=64,
+        intermediate_size=512,
+    )
+    T = 5
+    theirs_config = Phi3Config(
+        attention_bias=ours_config.bias,
+        head_dim=ours_config.head_size,
+        hidden_size=ours_config.n_embd,
+        intermediate_size=ours_config.intermediate_size,
+        max_position_embeddings=T,
+        num_attention_heads=ours_config.n_head,
+        num_hidden_layers=ours_config.n_layer,
+        num_key_value_heads=ours_config.n_query_groups,
+        pad_token_id=ours_config.padded_vocab_size - 1,
+        partial_rotary_factor=ours_config.rotary_percentage,
+        rms_norm_eps=ours_config.norm_eps,
+        rope_theta=ours_config.rope_base,
+        vocab_size=ours_config.padded_vocab_size,
+        tie_word_embeddings=tie_word_embeddings,
+    )
+
+    ours_model = GPT(ours_config)
+    if tie_word_embeddings:
+        ours_model.lm_head.weight = ours_model.transformer.wte.weight
+    ours_state_dict = ours_model.state_dict()
+    theirs_state_dict = {}
+    copy_weights_phi(ours_config, theirs_state_dict, ours_state_dict)
+    assert ("lm_head.weight" in theirs_state_dict) is not tie_word_embeddings
+    if not tie_word_embeddings:
+        torch.testing.assert_close(theirs_state_dict["lm_head.weight"], ours_state_dict["lm_head.weight"])
+
+    theirs_model = Phi3ForCausalLM(theirs_config)
+    # strict=False because we don't save the rotary embeddings inv frequency
+    keys = theirs_model.load_state_dict(theirs_state_dict, strict=False)
+    assert not keys.unexpected_keys
+    assert all("inv_freq" in k or (tie_word_embeddings and k == "lm_head.weight") for k in keys.missing_keys)
+
+    # test end to end
+    x = torch.tensor([[9856, 23, 491, 1536, 304]], dtype=torch.int32)
+    assert x.size(1) == T
+    ours_y = ours_model(x)
+    theirs_y = theirs_model(x)["logits"]
+    torch.testing.assert_close(ours_y, theirs_y)
+
+
+@torch.inference_mode()
 def test_against_original_stablelm_zephyr_3b():
     T = 5
     ours_config = Config.from_name("stablelm-zephyr-3b", n_layer=2, n_head=16, n_embd=32, intermediate_size=86)

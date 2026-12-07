@@ -10,7 +10,7 @@ import torch
 from lightning.fabric.utilities.load import _NotYetLoadedTensor as NotYetLoadedTensor
 
 from litgpt import Config
-from litgpt.scripts.convert_hf_checkpoint import layer_template, load_param
+from litgpt.scripts.convert_hf_checkpoint import layer_template, load_param, phi_ties_word_embeddings
 from litgpt.utils import extend_checkpoint_dir, incremental_save, lazy_load
 
 
@@ -299,7 +299,8 @@ def copy_weights_phi(
         gate_up_proj_weights = defaultdict(dict)
 
     for from_name, param in lit_weights.items():
-        if from_name == "lm_head.weight" and config.name.startswith("Phi-4"):
+        # the tied checkpoints (Phi-4-mini) have no `lm_head.weight`, every other Phi checkpoint needs it
+        if from_name == "lm_head.weight" and phi_ties_word_embeddings(config):
             continue
         name_template, layer_idx = layer_template(from_name)
         param = load_param(param, from_name, None)
