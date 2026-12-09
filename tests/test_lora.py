@@ -2,7 +2,7 @@
 import os
 from contextlib import redirect_stdout
 from copy import deepcopy
-from io import StringIO
+from io import BytesIO, StringIO
 from itertools import product
 from unittest import mock
 from unittest.mock import Mock
@@ -94,6 +94,54 @@ def test_lora_merge():
     # check that `W_after = W_initial + (A x B)`
     delta_w = attn_proj.get_lora_AB()
     torch.testing.assert_close(weight_after, initial_weight + delta_w)
+
+
+@pytest.mark.parametrize("tie_mode", ["shared_storage", "shared_param"])
+def test_merge_lora_weights_preserves_tied_embeddings(tie_mode):
+    config = Config(
+        block_size=4,
+        n_layer=0,
+        n_head=1,
+        n_embd=4,
+        vocab_size=4,
+        padded_vocab_size=4,
+        bias=False,
+        lora_r=1,
+        lora_head=True,
+    )
+    model = LoRAGPT(config).eval()
+    embedding = torch.arange(16.0).view(4, 4)
+
+    if tie_mode == "shared_storage":
+        state = model.state_dict()
+        state["lm_head.linear.weight"] = state["transformer.wte.weight"] = embedding
+        state["lm_head.lora_A"] = torch.tensor([[1.0, 0.0, 0.0, 0.0]])
+        state["lm_head.lora_B"] = torch.arange(1.0, 5.0).view(4, 1)
+        buffer = BytesIO()
+        torch.save(state, buffer)
+        buffer.seek(0)
+        model.load_state_dict(torch.load(buffer, weights_only=True), assign=True)
+        model.to(dtype=torch.float32, device="cpu")
+    else:
+        with torch.no_grad():
+            model.transformer.wte.weight.copy_(embedding)
+            model.lm_head.linear.weight = model.transformer.wte.weight
+            model.lm_head.lora_A.copy_(torch.tensor([[1.0, 0.0, 0.0, 0.0]]))
+            model.lm_head.lora_B.copy_(torch.arange(1.0, 5.0).view(4, 1))
+
+    tokens = torch.tensor([[0, 1]])
+    delta_w = model.lm_head.get_lora_AB()
+    with torch.no_grad():
+        expected = model(tokens)
+        merge_lora_weights(model)
+        actual = model(tokens)
+        merge_lora_weights(model)
+        actual_second = model(tokens)
+
+    torch.testing.assert_close(model.transformer.wte.weight, embedding)
+    torch.testing.assert_close(model.lm_head.linear.weight, embedding + delta_w)
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(actual_second, expected)
 
 
 def test_lora_mqa_gqa():
