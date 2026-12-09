@@ -13,8 +13,10 @@ from litgpt.prompts import (
     Phi3,
     Phi4Reasoning,
     PromptStyle,
+    QwQ,
     has_prompt_style,
     load_prompt_style,
+    model_name_to_prompt_style,
     prompt_styles,
     save_prompt_style,
 )
@@ -215,3 +217,49 @@ def test_phi4_reasoning_uses_well_formed_im_start_token():
     assert "<|im_start>" not in output
     assert output.startswith("<|im_start|>system<|im_sep|>")
     assert output.count("<|im_start|>") == 3
+
+
+def test_qwq_32b_uses_release_chat_template():
+    style = PromptStyle.from_config(Config.from_name("QwQ-32B"))
+
+    prompt = style.apply("What is 2 + 2?")
+    assert prompt == "<|im_start|>user\nWhat is 2 + 2?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+
+    prompt_with_empty_sys = style.apply("What is 2 + 2?", sys_prompt="")
+    assert prompt_with_empty_sys == (
+        "<|im_start|>system\n<|im_end|>\n<|im_start|>user\nWhat is 2 + 2?<|im_end|>\n<|im_start|>assistant\n<think>\n"
+    )
+
+    prompt_with_sys = style.apply("What is 2 + 2?", sys_prompt="Be concise.")
+    assert prompt_with_sys == (
+        "<|im_start|>system\nBe concise.<|im_end|>\n"
+        "<|im_start|>user\nWhat is 2 + 2?<|im_end|>\n"
+        "<|im_start|>assistant\n<think>\n"
+    )
+
+
+def test_qwq_32b_preview_preserves_preview_chat_template():
+    style = PromptStyle.from_config(Config.from_name("QwQ-32B-Preview"))
+    assert isinstance(style, QwQ)
+
+    prompt = style.apply("What is 2 + 2?")
+    assert prompt == (
+        "<|im_start|>system\n"
+        "You are a helpful and harmless assistant. You are Qwen developed by Alibaba. You should think step-by-step."
+        "<|im_end|>\n"
+        "<|im_start|>user\nWhat is 2 + 2?<|im_end|>\n"
+        "<|im_start|>assistant\n"
+    )
+
+    prompt_with_sys = style.apply("What is 2 + 2?", sys_prompt="Be concise.")
+    assert prompt_with_sys == (
+        "<|im_start|>system\nBe concise.<|im_end|>\n<|im_start|>user\nWhat is 2 + 2?<|im_end|>\n<|im_start|>assistant\n"
+    )
+
+
+def test_qwq_32b_prompt_style_resolution():
+    release_style = PromptStyle.from_name("qwq-32b")
+    assert type(model_name_to_prompt_style("QwQ-32B")) is type(release_style)
+    assert type(model_name_to_prompt_style("Qwen/QwQ-32B")) is type(release_style)
+    assert isinstance(model_name_to_prompt_style("QwQ-32B-Preview"), QwQ)
+    assert isinstance(model_name_to_prompt_style("Qwen/QwQ-32B-Preview"), QwQ)
