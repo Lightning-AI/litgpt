@@ -4,7 +4,7 @@ import os
 from contextlib import redirect_stdout
 from io import StringIO
 from unittest import mock
-from unittest.mock import ANY, Mock
+from unittest.mock import ANY, MagicMock, Mock
 
 import pytest
 import torch
@@ -129,3 +129,60 @@ def test_initialize_weights(strategy, expected):
     initialize_weights(fabric_mock, model, n_layer=2, n_embd=8)
     assert model.reset_parameters.call_count == int(expected)
     assert model.child.reset_parameters.call_count == int(expected)
+
+
+@pytest.mark.parametrize(
+    ("device_type", "precision", "expected_fused"),
+    [
+        ("cuda", "16-mixed", False),
+        ("cuda", "bf16-mixed", True),
+        ("cuda", "32-true", True),
+        ("cpu", "bf16-mixed", False),
+    ],
+)
+def test_fused_optimizer_not_used_with_grad_scaler(device_type, precision, expected_fused, tmp_path):
+    """A fused optimizer can't be combined with `fabric.clip_gradients` when a gradient scaler is used.
+
+    See https://github.com/Lightning-AI/litgpt/issues/2042.
+    """
+    from lightning.fabric.plugins.precision import MixedPrecision, Precision
+
+    precision_plugin = Precision() if precision == "32-true" else MixedPrecision(precision, device="cpu")
+    fabric = MagicMock()
+    fabric.global_rank = 0
+    fabric.device.type = device_type
+    fabric.strategy.precision = precision_plugin
+
+    class StopAfterOptimizer(Exception):
+        pass
+
+    model_config = Config(block_size=2, n_layer=2, n_embd=8, n_head=4, padded_vocab_size=8)
+    with (
+        mock.patch("litgpt.pretrain.instantiate_torch_optimizer", side_effect=StopAfterOptimizer) as optimizer_mock,
+        pytest.raises(StopAfterOptimizer),
+    ):
+        pretrain.main(
+            fabric=fabric,
+            devices=1,
+            seed=42,
+            initial_checkpoint_dir=None,
+            resume=False,
+            config=model_config,
+            data=Mock(),
+            out_dir=tmp_path,
+            tokenizer_dir=None,
+            tokenizer=None,
+            train=TrainArgs(max_tokens=16, max_norm=1.0),
+            eval=EvalArgs(),
+            optimizer="AdamW",
+        )
+
+    kwargs = optimizer_mock.call_args.kwargs
+    assert kwargs["fused"] is expected_fused
+
+    if precision == "16-mixed":
+        # the optimizer that pretrain would build must work with the gradient clipping done in `fit()`
+        model = torch.nn.Linear(2, 2)
+        optimizer = torch.optim.AdamW(model.parameters(), **kwargs)
+        precision_plugin.scaler.scale(model(torch.randn(1, 2)).sum()).backward()
+        precision_plugin.unscale_gradients(optimizer)
