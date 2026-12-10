@@ -3057,7 +3057,7 @@ salamandra = [
         norm_class_name="RMSNorm",
         mlp_class_name="LLaMAMLP",
         intermediate_size=11008,
-        norm_eps=1e-6,
+        norm_eps=1e-5,
         rope_base=10000,
     ),
 ]
