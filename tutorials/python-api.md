@@ -77,6 +77,28 @@ Llamas are herbivores and primarily eat grass, leaves, and shrubs. They have a s
 ```
 
 
+### Next-token log probabilities
+
+For a text completion, the logits at the last prompt position score the token that comes next. A token can represent a word, part of a word, or punctuation. This example lists the five most likely next tokens for `"Hello, how are"`.
+
+```python
+import torch
+from litgpt import LLM
+
+llm = LLM.load("EleutherAI/pythia-14m")
+llm.eval()
+input_ids = llm.preprocessor.encode("Hello, how are").unsqueeze(0)
+with torch.inference_mode():
+    logits = llm(input_ids)[0, -1]
+    log_probs = logits.float().log_softmax(dim=-1)
+    scores, token_ids = log_probs.topk(5)
+
+for token_id, score in zip(token_ids, scores):
+    print(token_id.item(), repr(llm.tokenizer.decode(token_id)), score.item())
+```
+
+`log_softmax` normalizes over the entire output vocabulary at temperature 1. Each printed score is a natural-log probability. Use `scores.exp()` for the probabilities of those five tokens. The token ID distinguishes tokens whose decoded text looks the same, and `repr` shows leading spaces.
+
 &nbsp;
 ## Saving models
 
