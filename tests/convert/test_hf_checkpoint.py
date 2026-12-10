@@ -139,9 +139,19 @@ def test_convert_hf_checkpoint_r1_distill_qwen(tmp_path, model_name):
 
 
 @pytest.mark.parametrize("model_name", ("salamandra-7b", "salamandra-7b-instruct"))
-@pytest.mark.parametrize("checkpoint_eps", (1e-5, 1e-6, None), ids=("v1.1", "v1", "weights-only"))
-def test_convert_salamandra_7b_norm_eps(tmp_path, model_name, checkpoint_eps):
-    expected_eps = 1e-5 if checkpoint_eps is None else checkpoint_eps
+@pytest.mark.parametrize(
+    ("checkpoint_metadata", "expected_eps"),
+    (
+        pytest.param("published", 1e-5, id="v1.1"),
+        pytest.param("published", 1e-6, id="v1"),
+        pytest.param(None, 1e-5, id="weights-only"),
+        pytest.param("[", 1e-5, id="invalid-json"),
+        pytest.param("[]", 1e-5, id="non-object"),
+        pytest.param('{"rms_norm_eps": null}', 1e-5, id="null-epsilon"),
+        pytest.param('{"rms_norm_eps": "1e-6"}', 1e-5, id="string-epsilon"),
+    ),
+)
+def test_convert_salamandra_7b_norm_eps(tmp_path, model_name, checkpoint_metadata, expected_eps):
     hf_config = LlamaConfig(
         vocab_size=32,
         hidden_size=128,
@@ -153,8 +163,10 @@ def test_convert_salamandra_7b_norm_eps(tmp_path, model_name, checkpoint_eps):
     )
     checkpoint_dir = tmp_path / model_name
     LlamaForCausalLM(hf_config).save_pretrained(checkpoint_dir)
-    if checkpoint_eps is None:
+    if checkpoint_metadata is None:
         (checkpoint_dir / "config.json").unlink()
+    elif checkpoint_metadata != "published":
+        (checkpoint_dir / "config.json").write_text(checkpoint_metadata, encoding="utf-8")
 
     convert_hf_checkpoint(checkpoint_dir)
 

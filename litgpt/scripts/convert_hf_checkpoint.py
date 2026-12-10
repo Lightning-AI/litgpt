@@ -797,10 +797,16 @@ def convert_hf_checkpoint(
 
     config = Config.from_name(model_name)
     # Salamandra 7B v1 and v1.1 use different RMSNorm epsilons under the same model names.
-    hf_config_path = checkpoint_dir / "config.json"
-    if config.name in ("salamandra-7b", "salamandra-7b-instruct") and hf_config_path.is_file():
-        with hf_config_path.open(encoding="utf-8") as file:
-            config.norm_eps = json.load(file).get("rms_norm_eps", config.norm_eps)
+    if config.name in ("salamandra-7b", "salamandra-7b-instruct"):
+        try:
+            with (checkpoint_dir / "config.json").open(encoding="utf-8") as file:
+                hf_config = json.load(file)
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            hf_config = {}
+
+        norm_eps = hf_config.get("rms_norm_eps") if isinstance(hf_config, dict) else None
+        if isinstance(norm_eps, (int, float)) and not isinstance(norm_eps, bool) and 0 < norm_eps < float("inf"):
+            config.norm_eps = norm_eps
     save_config(config, checkpoint_dir)
 
     if "falcon" in model_name:
