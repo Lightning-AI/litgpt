@@ -76,7 +76,7 @@ def sample(
 
 def next_token(
     model: GPT,
-    input_pos: torch.Tensor,
+    input_pos: torch.Tensor | None,
     x: torch.Tensor,
     input_pos_maxp1: int | None = None,
     **sample_kwargs: dict[str, Any],
@@ -137,6 +137,7 @@ def generate_fn(
     stop_tokens: tuple[list[int], ...] = (),
     include_prompt: bool,
     include_eos: bool,
+    use_kv_cache: bool = True,
 ) -> Iterator[torch.Tensor]:
     """
     Generates tokens for a single prompt.
@@ -151,6 +152,7 @@ def generate_fn(
         stop_tokens: A tuple of stop sequences. If any of the sequences are generated, the generation stops early before max_returned_tokens.
         include_prompt: Whether to output the prompt tokens.
         include_eos: Whether to output the stop tokens if generation stops early.
+        use_kv_cache: Reuse attention keys and values between tokens.
     """
 
     prompt_size = prompt.size(0)
@@ -174,18 +176,20 @@ def generate_fn(
     # The input_pos for this token is the width of the entire prompt.
     # For subsequent iterations, it's the index in the context for the token that we're generating.
     tokens = []
-    token = prompt
+    input_tokens = prompt
     prefill_token = True
-    input_pos = torch.arange(0, prompt_size, device=device, dtype=torch.int64)
+    input_pos = torch.arange(0, prompt_size, device=device, dtype=torch.int64) if use_kv_cache else None
     # input_pos_maxp1 introduces data-dependent shapes and control flow.
     # We want to skip if ThunderModules are involved, either directly or wrapped in LightningModule etc.
-    input_pos_maxp1 = prompt_size if all(m.__class__.__name__ != "ThunderModule" for m in model.modules()) else None
+    input_pos_maxp1 = (
+        prompt_size if use_kv_cache and all(m.__class__.__name__ != "ThunderModule" for m in model.modules()) else None
+    )
     for current_idx in range(max_returned_tokens - prompt_size):
         # Generate the token
         token = next_token(
             model,
             input_pos,
-            token.view(1, -1),
+            input_tokens.view(1, -1),
             input_pos_maxp1=input_pos_maxp1,
             temperature=temperature,
             top_k=top_k,
@@ -220,6 +224,11 @@ def generate_fn(
             yield from y_tokens
             yielded_idx = safe_idx
 
+        if input_pos is None:
+            input_tokens = torch.cat((input_tokens, token))
+            continue
+
+        input_tokens = token
         # Update input_pos for the next iteration.
         if prefill_token:
             prefill_token = False
@@ -380,6 +389,7 @@ def generate(
     top_p: float = 1.0,
     eos_id: int | None = None,
     include_prompt: bool = True,
+    use_kv_cache: bool = True,
 ) -> torch.Tensor:
     """
     Takes a conditioning sequence (prompt) as input and continues to generate as many tokens as requested.
@@ -407,12 +417,14 @@ def generate(
             or https://huyenchip.com/2024/01/16/sampling.html#top_p
         eos_id: If specified, stop generating any more token once the <eos> token is triggered.
         include_prompt: If true (default) prepends the prompt (after applying the prompt style) to the output.
+        use_kv_cache: Reuse attention keys and values between tokens.
     """
 
     token_list = list(
         generate_fn(
             include_prompt=include_prompt,
             include_eos=True,
+            use_kv_cache=use_kv_cache,
             model=model,
             prompt=prompt,
             max_returned_tokens=max_returned_tokens,

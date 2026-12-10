@@ -11,7 +11,9 @@ import pytest
 import torch
 from lightning.fabric.accelerators import CUDAAccelerator
 
+from litgpt import GPT, Config
 from litgpt.api import LLM, benchmark_dict_to_markdown_table, calculate_number_of_devices
+from litgpt.prompts import Default
 from litgpt.scripts.download import download_from_hub
 from litgpt.utils import _RunIf
 
@@ -55,6 +57,32 @@ def test_generate(mock_llm):
     output = mock_llm.generate(prompt, max_new_tokens=10, temperature=0.8, top_k=5)
     assert isinstance(output, str)
     assert len(output) > len(prompt)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_generate_without_kv_cache(stream):
+    model = GPT(Config(block_size=8, vocab_size=8, padding_multiple=1, n_layer=1, n_head=2, n_embd=8))
+    preprocessor = MagicMock(device=torch.device("cpu"))
+    preprocessor.encode.return_value = torch.tensor([1, 2])
+    preprocessor.tokenizer.eos_id = -1
+    llm = LLM(model=model, preprocessor=preprocessor, prompt_style=Default())
+
+    def generate(**kwargs):
+        result = llm.generate(
+            "prompt", max_new_tokens=4, temperature=0, return_as_token_ids=True, stream=stream, **kwargs
+        )
+        return torch.cat(list(result)) if stream else result
+
+    uncached = generate(use_kv_cache=False)
+    assert model.mask_cache is None
+    assert all(block.attn.kv_cache is None for block in model.transformer.h)
+    torch.testing.assert_close(generate(), uncached)
+
+    cache = model.transformer.h[0].attn.kv_cache
+    keys = cache.k.clone()
+    torch.testing.assert_close(generate(use_kv_cache=False), uncached)
+    assert model.transformer.h[0].attn.kv_cache is cache
+    torch.testing.assert_close(cache.k, keys)
 
 
 def test_stream_generate(mock_llm):
