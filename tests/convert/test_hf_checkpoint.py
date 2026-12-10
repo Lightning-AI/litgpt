@@ -4,6 +4,7 @@ from unittest import mock
 
 import pytest
 import torch
+from transformers import LlamaConfig, LlamaForCausalLM
 
 from litgpt import Config
 from litgpt.scripts.convert_hf_checkpoint import convert_hf_checkpoint, copy_weights_hf_llama, qkv_reassemble
@@ -135,6 +136,41 @@ def test_convert_hf_checkpoint_r1_distill_qwen(tmp_path, model_name):
         convert_hf_checkpoint(checkpoint_dir=tmp_path, model_name=model_name)
 
     assert Config.from_file(tmp_path / "model_config.yaml").name == "R1-Distill-Qwen-1.5B"
+
+
+@pytest.mark.parametrize("model_name", ("salamandra-7b", "salamandra-7b-instruct"))
+@pytest.mark.parametrize(
+    ("checkpoint_metadata", "expected_eps"),
+    (
+        pytest.param("published", 1e-5, id="v1.1"),
+        pytest.param("published", 1e-6, id="v1"),
+        pytest.param(None, 1e-5, id="weights-only"),
+        pytest.param("[", 1e-5, id="invalid-json"),
+        pytest.param("[]", 1e-5, id="non-object"),
+        pytest.param('{"rms_norm_eps": null}', 1e-5, id="null-epsilon"),
+        pytest.param('{"rms_norm_eps": "1e-6"}', 1e-5, id="string-epsilon"),
+    ),
+)
+def test_convert_salamandra_7b_norm_eps(tmp_path, model_name, checkpoint_metadata, expected_eps):
+    hf_config = LlamaConfig(
+        vocab_size=32,
+        hidden_size=128,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=32,
+        num_key_value_heads=8,
+        rms_norm_eps=expected_eps,
+    )
+    checkpoint_dir = tmp_path / model_name
+    LlamaForCausalLM(hf_config).save_pretrained(checkpoint_dir)
+    if checkpoint_metadata is None:
+        (checkpoint_dir / "config.json").unlink()
+    elif checkpoint_metadata != "published":
+        (checkpoint_dir / "config.json").write_text(checkpoint_metadata, encoding="utf-8")
+
+    convert_hf_checkpoint(checkpoint_dir)
+
+    assert Config.from_checkpoint(checkpoint_dir).norm_eps == expected_eps
 
 
 def test_qkv_reassemble():
