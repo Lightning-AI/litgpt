@@ -312,6 +312,35 @@ def test_against_hf_phi(model_name):
 
 
 @torch.inference_mode()
+@pytest.mark.parametrize(
+    ("model_name", "exports_lm_head"),
+    [
+        ("Phi-4-reasoning", True),
+        ("Phi-4-reasoning-plus", True),
+        ("phi-4", True),
+        ("Phi-4-mini-instruct", False),
+        ("Phi-4-mini-reasoning", False),
+    ],
+)
+def test_phi4_lm_head_is_exported_when_the_checkpoint_has_its_own_head(model_name, exports_lm_head):
+    cfg = Config.from_name(
+        model_name,
+        n_layer=1,
+        n_head=4,
+        n_query_groups=2,
+        n_embd=32,
+        intermediate_size=64,
+        padded_vocab_size=128,
+    )
+    lit = GPT(cfg)
+    exported = {}
+    copy_weights_phi(cfg, exported, lit.state_dict())
+    assert ("lm_head.weight" in exported) is exports_lm_head
+    if exports_lm_head:
+        torch.testing.assert_close(exported["lm_head.weight"], lit.lm_head.weight)
+
+
+@torch.inference_mode()
 @pytest.mark.parametrize("model_name", ("Phi-3-mini-4k-instruct",))
 def test_against_hf_phi_3(model_name):
     ours_config = Config.from_name(model_name, padded_vocab_size=10000, n_layer=2, n_head=4, n_embd=256)

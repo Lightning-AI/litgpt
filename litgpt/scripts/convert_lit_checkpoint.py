@@ -299,7 +299,10 @@ def copy_weights_phi(
         gate_up_proj_weights = defaultdict(dict)
 
     for from_name, param in lit_weights.items():
-        if from_name == "lm_head.weight" and config.name.startswith("Phi-4"):
+        # Phi-4-mini checkpoints tie the output head to the token embedding and do
+        # not store a separate lm_head. Phi-4-reasoning and Phi-4-reasoning-plus
+        # have their own head; skipping every name that starts with "Phi-4" drops it.
+        if from_name == "lm_head.weight" and config.name.startswith("Phi-4-mini"):
             continue
         name_template, layer_idx = layer_template(from_name)
         param = load_param(param, from_name, None)
