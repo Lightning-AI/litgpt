@@ -376,12 +376,33 @@ def test_against_hf_phi_3(model_name, device, dtype):
         n_embd=256,
     )
     T = 5
+    rope_kwargs = dict(max_position_embeddings=T)
+    if ours_config.rope_adjustments is not None:
+        # LongRoPE factors only fit the checkpoint's real head size
+        ours_config = Config.from_name(
+            model_name,
+            padded_vocab_size=10000,
+            n_layer=2,
+            n_head=4,
+            n_query_groups=4,
+            n_embd=4 * Config.from_name(model_name).head_size,
+        )
+        adjustments = ours_config.rope_adjustments
+        rope_kwargs = dict(
+            max_position_embeddings=int(adjustments["factor"] * adjustments["original_max_seq_len"]),
+            original_max_position_embeddings=adjustments["original_max_seq_len"],
+            rope_scaling={
+                "type": "longrope",
+                "short_factor": adjustments["short_factor"],
+                "long_factor": adjustments["long_factor"],
+            },
+        )
     theirs_config = Phi3Config(
         attention_bias=ours_config.bias,
         head_dim=ours_config.head_size,
         hidden_size=ours_config.n_embd,
         intermediate_size=ours_config.intermediate_size,
-        max_position_embeddings=T,
+        **rope_kwargs,
         num_attention_heads=ours_config.n_head,
         num_hidden_layers=ours_config.n_layer,
         num_key_value_heads=ours_config.n_query_groups,
