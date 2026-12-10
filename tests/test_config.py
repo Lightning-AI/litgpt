@@ -99,6 +99,30 @@ def test_from_checkpoint(tmp_path):
     assert config.n_layer == 2
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Qwen2.5-14B", 1e-5),
+        ("Qwen2.5-14B-Instruct", 1e-6),
+        ("Qwen2.5-32B", 1e-5),
+        ("Qwen2.5-32B-Instruct", 1e-6),
+        ("Qwen2.5-72B", 1e-5),
+        ("Qwen2.5-72B-Instruct", 1e-6),
+        ("Qwen2.5-Coder-14B", 1e-6),
+        ("Qwen2.5-Coder-14B-Instruct", 1e-6),
+        ("Qwen2.5-Coder-32B", 1e-6),
+        ("Qwen2.5-Coder-32B-Instruct", 1e-6),
+        ("Qwen2.5-Math-72B", 1e-5),
+        ("Qwen2.5-Math-72B-Instruct", 1e-6),
+        ("Qwen2.5-7B-Instruct-1M", 1e-5),
+        ("Qwen2.5-14B-Instruct-1M", 1e-5),
+    ],
+)
+def test_qwen_2_5_rms_norm_eps(name, expected):
+    # The checkpoints publish these values as rms_norm_eps in their config.json.
+    assert Config.from_name(name).norm_eps == expected
+
+
 @pytest.mark.parametrize("head_size", [None, 128])
 def test_head_size(head_size):
     config = Config(head_size)
