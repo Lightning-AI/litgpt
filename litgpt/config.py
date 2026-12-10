@@ -2511,7 +2511,7 @@ qwen_2_5_coder = [
         norm_class_name="RMSNorm",
         mlp_class_name="LLaMAMLP",
         intermediate_size=13824,
-        norm_eps=1e-5,
+        norm_eps=1e-6,
         rope_base=1000000,
     ),
     # https://huggingface.co/Qwen/Qwen2.5-Coder-32B/blob/main/config.json
@@ -2532,7 +2532,7 @@ qwen_2_5_coder = [
         norm_class_name="RMSNorm",
         mlp_class_name="LLaMAMLP",
         intermediate_size=27648,
-        norm_eps=1e-5,
+        norm_eps=1e-6,
         rope_base=1000000,
     ),
 ]
@@ -2612,6 +2612,9 @@ for c in qwen_2_5:
         copy = deepcopy(c)
         copy["name"] = c["name"].format(kind)
         copy["hf_config"]["name"] = c["hf_config"]["name"].format(kind)
+        if kind == "-Instruct":
+            # The Instruct checkpoints use 1e-6 even when their base checkpoints use 1e-5.
+            copy["norm_eps"] = 1e-6
         configs.append(copy)
 
 qwen_2_5_1m = [
