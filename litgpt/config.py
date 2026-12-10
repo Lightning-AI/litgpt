@@ -1684,6 +1684,7 @@ platypus = [
         n_layer=80,
         n_head=64,
         n_embd=8192,
+        n_query_groups=8,
         rotary_percentage=1.0,
         parallel_residual=False,
         bias=False,
@@ -2023,6 +2024,7 @@ mistral = [
         n_expert=8,
         n_expert_per_token=2,
     ),
+    # https://huggingface.co/mistralai/Mixtral-8x22B-v0.1/blob/main/config.json
     # https://huggingface.co/mistralai/Mixtral-8x22B-Instruct-v0.1/blob/main/config.json
     dict(
         name="Mixtral-8x22B-{}v0.1",
@@ -2050,6 +2052,9 @@ for c in mistral:
         copy = deepcopy(c)
         copy["name"] = c["name"].format(kind)
         copy["hf_config"]["name"] = c["hf_config"]["name"].format(kind)
+        if copy["name"] == "Mixtral-8x22B-v0.1":
+            # the base checkpoint has a 32000-token vocabulary, only the Instruct one was extended to 32768
+            copy["padded_vocab_size"] = 32000
         configs.append(copy)
 configs.append(
     # https://huggingface.co/unsloth/mistral-7b-v0.2/blob/main/config.json
