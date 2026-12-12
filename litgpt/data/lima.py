@@ -2,6 +2,7 @@
 """Implementation derived from https://github.com/tloen/alpaca-lora"""
 
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 import torch
@@ -19,7 +20,7 @@ class LIMA(DataModule):
     mask_prompt: bool = False
     """Whether to mask the prompt section from the label (with ``ignore_index``)."""
     val_split_fraction: float = 0.1
-    """The fraction of the dataset to use for the validation dataset. The rest is used for training."""
+    """The fraction of source conversations to use for validation. The rest are used for training."""
     prompt_style: str | PromptStyle = "alpaca"
     """The style to apply to instruction prompts. See `litgpt.prompts` for a list of available styles."""
     ignore_index: int = -100
@@ -69,18 +70,16 @@ class LIMA(DataModule):
         from datasets import load_dataset
 
         dataset = load_dataset(self.repo_id, token=self.access_token)
-        data = format_dataset(dataset["train"], self.include_multiturn_conversations)
 
-        # Partition the dataset into train and test
-        train_data, test_data = random_split(
-            data,
+        # Keep follow-up turns in the same split as the original question.
+        train_rows, test_rows = random_split(
+            dataset["train"],
             [1.0 - self.val_split_fraction, self.val_split_fraction],
             generator=torch.Generator().manual_seed(self.seed),
         )
-        train_data, test_data = list(train_data), list(test_data)
 
         self.train_dataset = SFTDataset(
-            data=train_data,
+            data=format_dataset(train_rows, self.include_multiturn_conversations),
             tokenizer=self.tokenizer,
             prompt_style=self.prompt_style,
             max_seq_length=self.max_seq_length,
@@ -88,7 +87,7 @@ class LIMA(DataModule):
             ignore_index=self.ignore_index,
         )
         self.test_dataset = SFTDataset(
-            data=test_data,
+            data=format_dataset(test_rows, self.include_multiturn_conversations),
             tokenizer=self.tokenizer,
             prompt_style=self.prompt_style,
             max_seq_length=self.max_seq_length,
@@ -116,7 +115,7 @@ class LIMA(DataModule):
         )
 
 
-def format_dataset(dataset_partition: dict, include_multi_turn_conversations: bool) -> list[dict]:
+def format_dataset(dataset_partition: Iterable[dict], include_multi_turn_conversations: bool) -> list[dict]:
     formatted_ds = []
 
     for entry in dataset_partition:
