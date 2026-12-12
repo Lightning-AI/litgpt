@@ -78,6 +78,55 @@ Llamas are herbivores and primarily eat grass, leaves, and shrubs. They have a s
 
 
 &nbsp;
+## Train two classification heads on one backbone
+
+Download a small pretrained checkpoint with `litgpt download EleutherAI/pythia-14m`.
+Pythia sends its final normalized hidden states directly to the vocabulary projection
+(`lm_head`). Replacing that projection with an identity makes the backbone return a
+tensor of shape `(batch, tokens, n_embd)`.
+
+```python
+from pathlib import Path
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+from torch.nn.utils.rnn import pad_sequence
+
+from litgpt import Config, GPT, Tokenizer
+
+checkpoint = Path("checkpoints/EleutherAI/pythia-14m")
+tokenizer = Tokenizer(checkpoint)
+config = Config.from_checkpoint(checkpoint)
+backbone = GPT(config)
+backbone.load_state_dict(torch.load(checkpoint / "lit_model.pth", map_location="cpu", weights_only=True))
+backbone.lm_head = nn.Identity()
+
+heads = nn.ModuleDict({
+    "topic": nn.Linear(config.n_embd, 3),  # sport, weather, travel
+    "is_question": nn.Linear(config.n_embd, 2),  # statement, question
+})
+optimizer = torch.optim.AdamW([*backbone.parameters(), *heads.parameters()], lr=1e-5)
+
+texts = ["The team won.", "Will it rain here tomorrow?", "The train leaves at eight."]
+sequences = [tokenizer.encode(text) for text in texts]
+input_ids = pad_sequence(sequences, batch_first=True, padding_value=0)
+last_token = torch.tensor([len(seq) - 1 for seq in sequences])
+
+optimizer.zero_grad()
+hidden = backbone(input_ids)
+pooled = hidden[torch.arange(len(texts)), last_token]
+loss = F.cross_entropy(heads["topic"](pooled), torch.tensor([0, 1, 2]))
+loss += F.cross_entropy(heads["is_question"](pooled), torch.tensor([0, 1, 0]))
+loss.backward()
+optimizer.step()
+```
+
+Both heads read the last real token of each sequence. With causal attention, that
+token sees the preceding text and the padding to its right cannot affect it. The
+two losses update their respective heads and the shared backbone in one step.
+To train only the heads, call `backbone.requires_grad_(False)` before the forward pass.
+
 ## Saving models
 
 After finetuning or modifying a model, you can save it to disk using the `.save()` method:
