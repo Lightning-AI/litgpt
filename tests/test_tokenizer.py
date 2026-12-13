@@ -97,7 +97,8 @@ def test_tokenizer_against_hf(config, tmp_path):
     prompt = "Hello, readers of this test!"
     prompt = PromptStyle.from_config(config).apply(prompt)
     actual = ours.encode(prompt)
-    expected = theirs.encode(prompt)
+    add_special_tokens = not (theirs.bos_token is not None and prompt.startswith(theirs.bos_token))
+    expected = theirs.encode(prompt, add_special_tokens=add_special_tokens)
     assert actual.tolist() == expected
     assert ours.decode(actual) == theirs.decode(expected, skip_special_tokens=True)
 
@@ -160,3 +161,89 @@ def test_tokenizer_bos_eos(
     # or at the end (eos) of the tokens sequence
     assert max([id for id, token in enumerate(tokens) if token == tokenizer.bos_id], default=0) == 0
     assert max([id for id, token in enumerate(tokens[::-1]) if token == tokenizer.eos_id], default=0) == 0
+
+
+def test_tokenizer_no_duplicate_bos_with_template_post_processor(tmp_path):
+    """Regression test for #1682: HF tokenizers with a BOS TemplateProcessing post-processor
+    must not emit a duplicate BOS token when encoding a prompt that already starts with BOS
+    (such as Llama3 prompt style), nor retain BOS when bos=False."""
+    from tokenizers import AddedToken
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from tokenizers.processors import TemplateProcessing
+
+    from litgpt.data.base import SFTDataset
+    from litgpt.prompts import Llama3
+
+    model_dir = tmp_path / "Meta-Llama-3.1-8B-Instruct"
+    model_dir.mkdir()
+    vocab = {
+        "<unk>": 0,
+        "hello": 1,
+        "world": 2,
+        "You": 3,
+        "are": 4,
+        "a": 5,
+        "helpful": 6,
+        "assistant": 7,
+        "system": 8,
+        "user": 9,
+        "ok": 10,
+    }
+    hf = HFTokenizer(WordLevel(vocab, unk_token="<unk>"))
+    hf.pre_tokenizer = Whitespace()
+    hf.add_special_tokens(
+        [
+            AddedToken("<|begin_of_text|>", special=True),
+            AddedToken("<|end_of_text|>", special=True),
+            AddedToken("<|start_header_id|>", special=True),
+            AddedToken("<|end_header_id|>", special=True),
+            AddedToken("<|eot_id|>", special=True),
+        ]
+    )
+    bos_id = hf.token_to_id("<|begin_of_text|>")
+    start_header_id = hf.token_to_id("<|start_header_id|>")
+    hf.post_processor = TemplateProcessing(
+        single="<|begin_of_text|>:0 $A:0",
+        pair="<|begin_of_text|>:0 $A:0 <|begin_of_text|>:1 $B:1",
+        special_tokens=[("<|begin_of_text|>", bos_id)],
+    )
+    hf.save(str(model_dir / "tokenizer.json"))
+    with open(model_dir / "tokenizer_config.json", "w", encoding="utf-8") as fp:
+        json.dump(
+            {
+                "bos_token": "<|begin_of_text|>",
+                "eos_token": "<|eot_id|>",
+                "tokenizer_class": "PreTrainedTokenizerFast",
+            },
+            fp,
+        )
+
+    tokenizer = Tokenizer(model_dir)
+    assert tokenizer.use_bos is True
+    assert tokenizer.bos_id == bos_id
+
+    prompt = Llama3().apply("hello world")
+    encoded = tokenizer.encode(prompt).tolist()
+    assert encoded[0] == bos_id
+    assert encoded[1] == start_header_id
+    assert encoded.count(bos_id) == 1
+
+    encoded_no_bos = tokenizer.encode(prompt, bos=False).tolist()
+    assert encoded_no_bos[0] == start_header_id
+    assert bos_id not in encoded_no_bos
+
+    plain = tokenizer.encode("hello world").tolist()
+    assert plain[0] == bos_id
+    assert plain.count(bos_id) == 1
+
+    plain_no_bos = tokenizer.encode("hello world", bos=False).tolist()
+    assert bos_id not in plain_no_bos
+
+    dataset = SFTDataset([{"instruction": "hello", "output": "ok"}], tokenizer, prompt_style=Llama3())
+    sample = dataset[0]
+    input_ids = sample["input_ids"].tolist()
+    assert input_ids[0] == bos_id
+    assert input_ids[1] == start_header_id
+    assert input_ids.count(bos_id) == 1
+    assert input_ids[-1] == tokenizer.eos_id
