@@ -54,10 +54,17 @@ def init_out_dir(out_dir: Path) -> Path:
 
 
 def find_resume_path(resume: bool | Literal["auto"] | Path, out_dir: Path) -> Path | None:
-    if not resume or isinstance(resume, Path):
+    if not resume:
+        return None
+    if isinstance(resume, Path):
         return resume
 
-    resume_path = max(out_dir.rglob("step-*/*.pth"), key=(lambda p: int(p.parent.name.split("-")[1])), default=None)
+    candidates = [
+        p
+        for p in out_dir.rglob("step-*/*.pth")
+        if len(p.parent.name.split("-")) == 2 and p.parent.name.split("-")[1].isdigit()
+    ]
+    resume_path = max(candidates, key=(lambda p: int(p.parent.name.split("-")[1])), default=None)
     if resume == "auto":
         return resume_path
     if resume is True and resume_path is None:
