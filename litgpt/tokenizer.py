@@ -120,7 +120,7 @@ class Tokenizer:
         max_length: int = -1,
     ) -> torch.Tensor:
         if self.backend == "huggingface":
-            tokens = self.processor.encode(string).ids
+            tokens = self.processor.encode(string, add_special_tokens=False).ids
         elif self.backend == "sentencepiece":
             tokens = self.processor.encode(string)
         else:
