@@ -2,9 +2,11 @@
 import glob
 import json
 import os
+import subprocess
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from torch.utils.data import DataLoader
 from tqdm import tqdm
@@ -133,10 +135,22 @@ def download(data_dir: Path):
     # download the TinyStories dataset, unless it's already downloaded
     download_if_missing(data_tar, _URL, stream=True, mode="wb")
 
-    # unpack the tar.gz file into all the data shards (json files)
-    data_dir.mkdir(exist_ok=False)
-    tar_command = f"tar -xzf {data_tar} -C {data_dir}"
-    print(tar_command)
-    os.system(tar_command)
-    shard_filenames = sorted(glob.glob(str(data_dir / "*.json")))
-    print(f"Number of shards: {len(shard_filenames)}")
+    # Do not publish an incomplete shard directory if extraction fails.
+    print(f"Unpacking {data_tar} into {data_dir}...")
+    with TemporaryDirectory(dir=data_dir.parent) as work_dir:
+        staged = Path(work_dir) / "shards"
+        staged.mkdir()
+        try:
+            subprocess.run(["tar", "-xzf", str(data_tar), "-C", str(staged)], check=True)
+        except subprocess.CalledProcessError as ex:
+            raise RuntimeError(
+                f"Could not unpack TinyStories archive {data_tar}. If incomplete, remove it and retry."
+            ) from ex
+
+        num_shards = sum(path.is_file() for path in staged.glob("*.json"))
+        if num_shards < 2:
+            raise RuntimeError(f"Expected at least two TinyStories shards in {data_tar}, found {num_shards}.")
+        if data_dir.is_dir() and not any(data_dir.iterdir()):
+            data_dir.rmdir()
+        staged.rename(data_dir)
+    print(f"Number of shards: {num_shards}")

@@ -1,4 +1,9 @@
+import gzip
+import io
 import json
+import random
+import shutil
+import tarfile
 
 import pytest
 import torch
@@ -103,3 +108,52 @@ def test_tinystories_datamodule(tmp_path):
         [[15, 63, 0]],
         [[0, 13, 12]],
     ]
+
+
+def _raw_story_archive(shard_count):
+    rng = random.Random(42)
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        for shard in range(shard_count):
+            payload = json.dumps([{"story": rng.randbytes(60_000).hex()}]).encode("utf-8")
+            member = tarfile.TarInfo(f"{shard}.json")
+            member.size = len(payload)
+            tar.addfile(member, io.BytesIO(payload))
+    return gzip.compress(archive.getvalue(), mtime=0)
+
+
+@pytest.mark.skipif(shutil.which("tar") is None, reason="TinyStories requires tar")
+def test_download_retries_after_incomplete_archive(tmp_path):
+    from litgpt.data.tinystories import download
+
+    archive = _raw_story_archive(4)
+    cached = tmp_path / "TinyStories_all_data.tar.gz"
+    shards = tmp_path / "TinyStories_all_data"
+    cached.write_bytes(archive[: len(archive) * 3 // 5])
+
+    with pytest.raises(RuntimeError, match="Could not unpack TinyStories"):
+        download(tmp_path)
+    assert not shards.exists()
+    assert list(tmp_path.iterdir()) == [cached]
+
+    cached.write_bytes(archive)
+    shards.mkdir()  # recover an empty directory left by an older extraction attempt
+    download(tmp_path)
+    for path in sorted(shards.glob("*.json")):
+        assert json.loads(path.read_text(encoding="utf-8"))[0]["story"]
+    assert len(list(shards.glob("*.json"))) == 4
+
+    # An already unpacked dataset does not need the archive, or a new download.
+    cached.unlink()
+    download(tmp_path)
+    assert len(list(shards.glob("*.json"))) == 4
+
+
+@pytest.mark.skipif(shutil.which("tar") is None, reason="TinyStories requires tar")
+def test_download_rejects_an_archive_without_a_train_split(tmp_path):
+    from litgpt.data.tinystories import download
+
+    (tmp_path / "TinyStories_all_data.tar.gz").write_bytes(_raw_story_archive(1))
+    with pytest.raises(RuntimeError, match="Expected at least two TinyStories shards"):
+        download(tmp_path)
+    assert not (tmp_path / "TinyStories_all_data").exists()
