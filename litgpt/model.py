@@ -220,7 +220,7 @@ class GPT(nn.Module):
             # YaRN-style RoPE
             elif has_yarn:
                 # Required: factor, beta_fast, beta_slow, original_max_seq_len
-                # Optional: mscale, mscale_all_dim
+                # Optional: mscale, mscale_all_dim, attention_factor, truncate
                 yarn_required_params = ["factor", "beta_fast", "beta_slow", "original_max_seq_len"]
                 params_present = [param in self.config.rope_adjustments for param in yarn_required_params]
 
@@ -236,7 +236,7 @@ class GPT(nn.Module):
                 extra_config = {name: self.config.rope_adjustments[name] for name in yarn_required_params}
 
                 # Add optional YaRN parameters
-                for param in ["mscale", "mscale_all_dim"]:
+                for param in ["mscale", "mscale_all_dim", "attention_factor", "truncate"]:
                     if param in self.config.rope_adjustments:
                         extra_config[param] = self.config.rope_adjustments[param]
 
@@ -976,16 +976,16 @@ def build_rope_cache(
             beta_slow = extra_config["beta_slow"]
             original_max_seq_len = extra_config["original_max_seq_len"]
 
-            # Calculate attention scaling factor based on mscale and mscale_all_dim
+            # Calculate attention scaling factor based on mscale and mscale_all_dim. As in the YaRN paper (and
+            # Hugging Face), the default is `0.1 * ln(factor) + 1`
             mscale = extra_config.get("mscale")
             mscale_all_dim = extra_config.get("mscale_all_dim")
-            if mscale and mscale_all_dim:
+            if extra_config.get("attention_factor") is not None:
+                attention_scaling = extra_config["attention_factor"]
+            elif mscale and mscale_all_dim:
                 attention_scaling = yarn_get_mscale(factor, mscale) / yarn_get_mscale(factor, mscale_all_dim)
-            elif mscale_all_dim:
-                attention_scaling = yarn_get_mscale(factor, mscale_all_dim)
-            elif mscale:
-                attention_scaling = yarn_get_mscale(factor, mscale)
-            # else: attention_scaling remains 1.0
+            else:
+                attention_scaling = yarn_get_mscale(factor)
 
             # Create two frequency sets: extrapolation (unscaled) and interpolation (scaled)
             pos_freqs = base ** (torch.arange(0, n_elem, 2, device=device).float() / n_elem)
@@ -1006,7 +1006,7 @@ def build_rope_cache(
                 high_dim = math.ceil(high_dim)
 
             low_dim = max(low_dim, 0)
-            high_dim = min(high_dim, n_elem // 2 - 1)
+            high_dim = min(high_dim, n_elem - 1)
 
             # Create linear ramp factor for blending
             dim_range = torch.arange(n_elem // 2, device=device, dtype=torch.float32)
@@ -1016,9 +1016,10 @@ def build_rope_cache(
             linear_func = (dim_range - low_dim) / (high_dim - low_dim)
             ramp_func = torch.clamp(linear_func, 0.0, 1.0)
 
-            # Blend extrapolation and interpolation frequencies
-            # ramp_func = 0 -> use interpolation (scaled), ramp_func = 1 -> use extrapolation (unscaled)
-            theta_extrapolation_factor = ramp_func
+            # Blend extrapolation and interpolation frequencies. High-frequency dimensions (below `low_dim`,
+            # ramp_func = 0) keep their original frequency, low-frequency dimensions (above `high_dim`,
+            # ramp_func = 1) are interpolated
+            theta_extrapolation_factor = 1 - ramp_func
             theta = (
                 theta_interpolation * (1 - theta_extrapolation_factor)
                 + theta_extrapolation * theta_extrapolation_factor
