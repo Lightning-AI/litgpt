@@ -29,22 +29,27 @@ def convert_pretrained_checkpoint(checkpoint_dir: Path, output_dir: Path) -> Non
             " Please delete it first or choose a different name."
         )
 
-    output_dir.mkdir(parents=True)
     checkpoint_file = checkpoint_dir / "lit_model.pth"
     output_checkpoint_file = output_dir / "lit_model.pth"
 
     # TODO: Consolidate sharded checkpoint if applicable
-    # Extract the model state dict and save to output folder
+    print("Processing", checkpoint_file)
+    full_checkpoint = torch.load(str(checkpoint_file), mmap=True)
+    converted_state_dict = {}
+    for param_name, param in full_checkpoint["model"].items():
+        if not isinstance(param, torch.Tensor):
+            raise TypeError(f"Expected a tensor for {param_name!r}, got {type(param).__name__}")
+        if param.is_meta or param.layout != torch.strided:
+            raise ValueError(
+                f"Expected a materialized strided tensor for {param_name!r}, "
+                f"got device={param.device}, layout={param.layout}"
+            )
+        # remove prefix for compiled model (if any)
+        param_name = param_name.replace("_orig_mod.", "")
+        converted_state_dict[param_name] = param
+
+    output_dir.mkdir(parents=True)
     with incremental_save(output_checkpoint_file) as saver:
-        print("Processing", checkpoint_file)
-        full_checkpoint = torch.load(str(checkpoint_file), mmap=True)
-        loaded_state_dict = full_checkpoint["model"]
-        converted_state_dict = {}
-        for param_name, param in loaded_state_dict.items():
-            saver.store_early(param)
-            # remove prefix for compiled model (if any)
-            param_name = param_name.replace("_orig_mod.", "")
-            converted_state_dict[param_name] = param
         print(f"Saving converted checkpoint to {str(output_checkpoint_file)}.")
         saver.save(converted_state_dict)
 
