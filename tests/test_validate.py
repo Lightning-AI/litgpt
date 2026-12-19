@@ -198,6 +198,39 @@ class TestEstimateModelMemory:
         assert result["available_gpu_memory_gb"] is None
         assert result["fits_in_memory"] is None
 
+    @pytest.mark.parametrize(
+        "config",
+        [
+            pytest.param(Config.from_name("Mixtral-8x7B-v0.1", n_layer=2), id="mixtral"),
+            pytest.param(Config.from_name("Qwen3-30B-A3B", n_layer=2), id="qwen3-moe"),
+            pytest.param(
+                Config(
+                    n_layer=3,
+                    n_embd=64,
+                    n_head=4,
+                    padded_vocab_size=128,
+                    bias=False,
+                    norm_class_name="RMSNorm",
+                    mlp_class_name="LLaMAMoE",
+                    intermediate_size=96,
+                    moe_intermediate_size=32,
+                    n_expert=4,
+                    n_expert_per_token=2,
+                    n_shared_expert=2,
+                    first_k_dense_replace=1,
+                ),
+                id="shared-experts-and-dense-layers",
+            ),
+        ],
+    )
+    def test_moe_param_count_matches_model(self, config):
+        """MoE models hold one MLP per expert, so the estimate must count every expert."""
+        with torch.device("meta"):
+            model = GPT(config)
+        expected = sum(p.numel() for p in model.parameters())
+        result = estimate_model_memory(config, dtype=torch.float32)
+        assert result["param_count"] == pytest.approx(expected, rel=0.01)
+
 
 # ---------------------------------------------------------------------------
 # Tokenizer JSON warning test
