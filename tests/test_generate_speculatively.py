@@ -213,3 +213,97 @@ def test_cli():
     output = subprocess.check_output(args)
     output = str(output.decode())
     assert "Default generation option" in output
+
+
+@pytest.mark.parametrize(
+    "sample_kwargs",
+    [
+        dict(temperature=1.0, top_p=0.9, top_k=None),
+        dict(temperature=0.8, top_p=0.9, top_k=4),
+        dict(temperature=0.5, top_p=0.5, top_k=5),
+    ],
+)
+def test_speculative_decoding_rejection_with_top_p(sample_kwargs):
+    # Rejecting a draft token with top_p < 1.0 previously passed the already-normalized
+    # adjusted_distribution back through sample(..., apply_softmax=False, top_p=...),
+    # which called sample_top_p and filled masked probabilities with -inf, crashing torch.multinomial.
+    class DraftModel(nn.Module):
+        def forward(self, **kwargs):
+            logits = [10.0] + [0.0] * 15
+            return torch.tensor(logits, dtype=torch.float)[None, None, ...]
+
+    class TargetModel(nn.Module):
+        def forward(self, idx, **kwargs):
+            _, T = idx.shape
+            row = [0.0] * 13 + [6.0, 5.0, 4.0]
+            return torch.tensor([row] * T, dtype=torch.float)[None, ...]
+
+    torch.manual_seed(0)
+    output = generate.speculative_decoding(
+        DraftModel(),
+        TargetModel(),
+        token=torch.tensor([0]),
+        input_pos=torch.tensor([0]),
+        input_pos_maxp1=1,
+        speculative_k=3,
+        **sample_kwargs,
+    )
+    assert len(output) == 1
+    assert output.item() in (13, 14, 15)
+
+
+def test_speculative_decoding_rejection_does_not_reapply_filters(monkeypatch):
+    # Leviathan et al. (2023) requires sampling directly from p'(x) = norm(max(0, p_target(x) - p_draft(x))).
+    # Re-applying top_k/top_p/temperature to adjusted_distribution distorts the distribution (e.g. top_p < 1
+    # would drop valid tokens in p' or crash, and top_k would re-truncate if top_k were smaller).
+    class DraftModel(nn.Module):
+        def forward(self, **kwargs):
+            # Puts nearly all mass on token 0
+            return torch.tensor([20.0, -20.0, -20.0, -20.0], dtype=torch.float)[None, None, ...]
+
+    class TargetModel(nn.Module):
+        def forward(self, idx, **kwargs):
+            _, T = idx.shape
+            # Equal probability mass across tokens 1, 2, 3 (all three kept under top_p=0.95)
+            return torch.tensor([[-20.0, 0.0, 0.0, 0.0]] * T, dtype=torch.float)[None, ...]
+
+    observed_probs = []
+    orig_multinomial = generate.multinomial_num_samples_1
+
+    def spy_multinomial(probs):
+        observed_probs.append(probs.clone())
+        return orig_multinomial(probs)
+
+    monkeypatch.setattr(generate, "multinomial_num_samples_1", spy_multinomial)
+
+    torch.manual_seed(0)
+    output = generate.speculative_decoding(
+        DraftModel(),
+        TargetModel(),
+        token=torch.tensor([0]),
+        input_pos=torch.tensor([0]),
+        input_pos_maxp1=1,
+        speculative_k=1,
+        temperature=0.5,
+        top_k=3,
+        top_p=0.95,
+    )
+    assert len(output) == 1
+    assert output.item() in (1, 2, 3)
+    # Last multinomial call is the rejection resample; probabilities must be exact uniform [0, 1/3, 1/3, 1/3].
+    resample_probs = observed_probs[-1]
+    assert torch.allclose(resample_probs, torch.tensor([0.0, 1 / 3, 1 / 3, 1 / 3]), atol=1e-5)
+
+
+def test_sample_apply_softmax_false_with_top_p():
+    probs = torch.tensor([[[0.55, 0.30, 0.10, 0.05]]], dtype=torch.float)
+    torch.manual_seed(0)
+    token, filtered_probs = generate.sample(probs, temperature=0.8, top_p=0.6, apply_softmax=False)
+    assert token.shape == (1,)
+    assert torch.isfinite(filtered_probs).all()
+    assert (filtered_probs >= 0).all()
+    assert torch.isclose(filtered_probs.sum(), torch.tensor(1.0), atol=1e-6)
+    # Token 0 (0.55) + token 1 (0.30) form the minimal nucleus exceeding 0.6; tokens 2 and 3 must be zeroed.
+    assert filtered_probs[2] == 0.0
+    assert filtered_probs[3] == 0.0
+    assert token.item() in (0, 1)

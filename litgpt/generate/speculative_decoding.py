@@ -48,12 +48,23 @@ def sample(
         logits = torch.full_like(logits, fill_value).scatter_(-1, i, v)
     # optionally scale the logits and sample from a probability distribution
     if temperature > 0.0 and top_p > 0.0:
-        if temperature > 0.0:
+        if apply_softmax:
             logits = logits / temperature
-        # optionally crop the logits to smallest set of logits with a cumulative probability above top_p
-        if top_p < 1.0:
-            logits = sample_top_p(logits, top_p)
-        probs = F.softmax(logits, dim=-1) if apply_softmax else logits
+            # optionally crop the logits to smallest set of logits with a cumulative probability above top_p
+            if top_p < 1.0:
+                logits = sample_top_p(logits, top_p)
+            probs = F.softmax(logits, dim=-1)
+        else:
+            probs = logits
+            if top_p < 1.0:
+                sorted_probs, sorted_indices = torch.sort(probs, descending=False)
+                cumulative_probs = sorted_probs.cumsum(dim=-1)
+                sorted_indices_to_remove = cumulative_probs <= (1 - top_p)
+                sorted_indices_to_remove[-1:] = 0
+                indices_to_remove = sorted_indices_to_remove.scatter(0, sorted_indices, sorted_indices_to_remove)
+                probs = probs.masked_fill(indices_to_remove, 0.0)
+            prob_sum = probs.sum(dim=-1, keepdim=True)
+            probs = torch.where(prob_sum > 0, probs / prob_sum, probs)
         return multinomial_num_samples_1(probs), probs
     return torch.argmax(logits, dim=-1, keepdim=True), F.softmax(logits, dim=-1)
 
@@ -155,10 +166,21 @@ def speculative_decoding(
 
         # On rejection: sample new token from adjusted distribution
         # p'(x) = normalize(max(0, p_target(x) - p_draft(x)))
+        # target_probs and draft_probs already incorporate top_k, temperature, and top_p,
+        # so sample directly from adjusted_distribution without re-applying logit filters.
         adjusted_distribution = target_probs[idx] - draft_probs[idx]
         adjusted_distribution = torch.clamp(adjusted_distribution, 0.0)
-        adjusted_distribution = adjusted_distribution / adjusted_distribution.sum()
-        new_token, _ = sample(adjusted_distribution[None, None, ...], apply_softmax=False, **sample_kwargs)
+        adj_sum = adjusted_distribution.sum()
+        if adj_sum > 0:
+            adjusted_distribution = adjusted_distribution / adj_sum
+        else:
+            adjusted_distribution = target_probs[idx]
+        temperature = sample_kwargs.get("temperature", 1.0)
+        top_p = sample_kwargs.get("top_p", 1.0)
+        if temperature > 0.0 and top_p > 0.0:
+            new_token = multinomial_num_samples_1(adjusted_distribution)
+        else:
+            new_token = torch.argmax(adjusted_distribution, dim=-1, keepdim=True)
         return torch.cat((*accepted_tokens, new_token))
 
     # If all draft tokens were accepted:
