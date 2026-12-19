@@ -1082,14 +1082,27 @@ def estimate_model_memory(
     n_head = config.n_head
     n_query_groups = config.n_query_groups
     attn_params = n_embd * (n_head + 2 * n_query_groups) * head_size + head_size * n_head * n_embd
-    if config.mlp_class_name in ("LLaMAMLP", "GemmaMLP", "LLaMAMoE"):
-        mlp_params = n_embd * intermediate_size * 3  # fc_1 + fc_2 + proj
+    dense_mlp_params = n_embd * intermediate_size * 3  # fc_1 + fc_2 + proj
+    if config.mlp_class_name in ("LLaMAMLP", "GemmaMLP"):
+        mlp_params = dense_mlp_params
+    elif config.mlp_class_name == "LLaMAMoE":
+        # router + one LLaMAMLP per expert (+ the shared experts, if any)
+        expert_size = config.moe_intermediate_size or intermediate_size
+        mlp_params = n_embd * config.n_expert + config.n_expert * n_embd * expert_size * 3
+        if config.n_shared_expert:
+            mlp_params += n_embd * expert_size * config.n_shared_expert * 3
     else:
         mlp_params = n_embd * intermediate_size * 2  # typically 2 layers
     norm_params = 2 * n_embd
     layer_params = attn_params + mlp_params + norm_params
 
-    total_params = emb_params + lm_head_params + n_layer * layer_params + n_embd  # final norm
+    total_layer_params = n_layer * layer_params
+    if config.first_k_dense_replace:
+        # the first `first_k_dense_replace` blocks use a dense LLaMAMLP instead of the MoE
+        n_dense = min(config.first_k_dense_replace, n_layer)
+        total_layer_params += n_dense * (dense_mlp_params - mlp_params)
+
+    total_params = emb_params + lm_head_params + total_layer_params + n_embd  # final norm
 
     param_memory_bytes = total_params * bytes_per_param
     param_memory_gb = param_memory_bytes / (1024**3)
