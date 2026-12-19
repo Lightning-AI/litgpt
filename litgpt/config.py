@@ -1527,7 +1527,7 @@ code_llama = [
     dict(
         name="CodeLlama-70b-Python-hf",
         hf_config=dict(org="codellama", name="CodeLlama-70b-Python-hf"),
-        block_size=16384,
+        block_size=4096,
         vocab_size=32016,
         padding_multiple=16,
         n_layer=80,
@@ -1541,7 +1541,7 @@ code_llama = [
         norm_eps=1e-05,
         mlp_class_name="LLaMAMLP",
         intermediate_size=28672,
-        rope_base=1000000,
+        rope_base=10000,
     ),
     # https://huggingface.co/codellama/CodeLlama-7b-Instruct-hf/blob/main/config.json
     dict(
@@ -1603,7 +1603,7 @@ code_llama = [
     dict(
         name="CodeLlama-70b-Instruct-hf",
         hf_config=dict(org="codellama", name="CodeLlama-70b-Instruct-hf"),
-        block_size=16384,
+        block_size=4096,
         # 32016 is an added token, so not reported in vocab_size
         # https://huggingface.co/codellama/CodeLlama-70b-Instruct-hf/blob/main/tokenizer_config.json
         vocab_size=32015,
@@ -1619,7 +1619,7 @@ code_llama = [
         norm_eps=1e-05,
         mlp_class_name="LLaMAMLP",
         intermediate_size=28672,
-        rope_base=1000000,
+        rope_base=10000,
     ),
 ]
 configs.extend(code_llama)

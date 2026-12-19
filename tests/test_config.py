@@ -26,6 +26,20 @@ def test_config():
     assert config.name == "pythia-14m"
 
 
+@pytest.mark.parametrize(
+    ("name", "block_size", "rope_base"),
+    [
+        ("CodeLlama-70b-hf", 16384, 1000000),
+        ("CodeLlama-70b-Python-hf", 4096, 10000),
+        ("CodeLlama-70b-Instruct-hf", 4096, 10000),
+    ],
+)
+def test_code_llama_70b_position_settings(name, block_size, rope_base):
+    config = Config.from_name(f"codellama/{name}")
+    assert config.block_size == block_size
+    assert config.rope_base == rope_base
+
+
 def test_from_hf_name():
     # by short-hand name
     config0 = Config.from_name("tiny-llama-1.1b")
