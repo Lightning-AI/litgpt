@@ -125,6 +125,26 @@ def batched_next_token(model: GPT, input_pos: torch.Tensor, x: torch.Tensor, kwa
     return batched_sample(logits_list, kwargs=_kwargs)
 
 
+def _build_kmp_lps(seq: list[int] | tuple[int, ...]) -> list[int]:
+    lps = [0] * len(seq)
+    length = 0
+    for i in range(1, len(seq)):
+        while length > 0 and seq[i] != seq[length]:
+            length = lps[length - 1]
+        if seq[i] == seq[length]:
+            length += 1
+            lps[i] = length
+    return lps
+
+
+def _advance_stop_progress(progress: int, token: int, seq: list[int] | tuple[int, ...], lps: list[int]) -> int:
+    while progress > 0 and token != seq[progress]:
+        progress = lps[progress - 1]
+    if token == seq[progress]:
+        progress += 1
+    return progress
+
+
 @torch.inference_mode()
 def generate_fn(
     model: GPT,
@@ -167,6 +187,7 @@ def generate_fn(
         yield prompt
 
     stop_progress = [0] * len(stop_tokens)
+    stop_lps = [_build_kmp_lps(seq) for seq in stop_tokens]
     yielded_idx = 0
 
     # Generate output tokens.
@@ -199,14 +220,17 @@ def generate_fn(
         # If the current token matches the next token in the stop sequence, we increment the
         # running total and hold off on yielding the token.
         for i, seq in enumerate(stop_tokens):
-            if int_token == seq[stop_progress[i]]:
-                stop_progress[i] += 1
-                if stop_progress[i] == len(seq):
-                    if include_eos:
-                        yield from tokens[yielded_idx:]
-                    return
-            else:
-                stop_progress[i] = 0
+            if not seq:
+                continue
+            stop_progress[i] = _advance_stop_progress(stop_progress[i], int_token, seq, stop_lps[i])
+            if stop_progress[i] == len(seq):
+                if include_eos:
+                    yield from tokens[yielded_idx:]
+                else:
+                    stop_start = len(tokens) - len(seq)
+                    if yielded_idx < stop_start:
+                        yield from tokens[yielded_idx:stop_start]
+                return
 
         # Yield tokens that are not part of a stop sequence in progress.
         # If there are no stop sequences, then that's all of them.
@@ -290,6 +314,7 @@ def batched_generate_fn(
             yield [prompt[i].view(-1) for prompt in prompts]
 
     stop_progresses = [[0] * len(stop_tokens) for _ in range(batch_size)]  # [batch_size, ~len(stop_tokens)]
+    stop_lps = [_build_kmp_lps(seq) for seq in stop_tokens]
     stop_idxes = [-1] * batch_size
     yielded_idx = 0
 
@@ -317,15 +342,16 @@ def batched_generate_fn(
             if stop_idxes[batch_idx] != -1:
                 continue
             for seq_idx, seq in enumerate(stop_tokens):
+                if not seq:
+                    continue
                 seq_pos = stop_progresses[batch_idx][seq_idx]
                 if seq_pos >= len(seq):
                     continue
-                if int_token == seq[seq_pos]:
-                    stop_progresses[batch_idx][seq_idx] += 1
-                    if stop_progresses[batch_idx][seq_idx] == len(seq):
-                        stop_idxes[batch_idx] = current_idx
-                else:
-                    stop_progresses[batch_idx][seq_idx] = 0
+                seq_pos = _advance_stop_progress(seq_pos, int_token, seq, stop_lps[seq_idx])
+                stop_progresses[batch_idx][seq_idx] = seq_pos
+                if seq_pos == len(seq):
+                    stop_idxes[batch_idx] = current_idx - len(seq) + 1
+                    break
 
         # Yield tokens that are not part of a stop sequence in progress.
         # If there are no stop sequences, then that's all of them.
