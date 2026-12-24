@@ -32,6 +32,8 @@ def convert_pretrained_checkpoint(checkpoint_dir: Path, output_dir: Path) -> Non
     output_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_file = checkpoint_dir / "lit_model.pth"
     output_checkpoint_file = output_dir / "lit_model.pth"
+    # fail if another process has claimed the same output directory since the check above
+    output_checkpoint_file.touch(exist_ok=False)
 
     # TODO: Consolidate sharded checkpoint if applicable
     # Extract the model state dict and save to output folder
