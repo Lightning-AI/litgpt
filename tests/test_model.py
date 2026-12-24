@@ -1820,3 +1820,24 @@ def test_sliding_window_kv_cache_prefill_exceeds_window():
     k_out, v_out = cache(input_pos_safe, k_safe, v_safe)
     assert k_out.shape == (batch_size, n_query_groups, safe_len, head_size)
     assert v_out.shape == (batch_size, n_query_groups, safe_len, head_size)
+
+
+def test_rmsnorm_unit_offset_initialization():
+    from litgpt.model import RMSNorm
+
+    x = torch.randn(2, 4, 16)
+    norm_standard = RMSNorm(16, add_unit_offset=False)
+    norm_offset = RMSNorm(16, add_unit_offset=True)
+
+    assert torch.equal(norm_standard.weight, torch.ones(16))
+    assert torch.equal(norm_offset.weight, torch.zeros(16))
+    torch.testing.assert_close(norm_offset(x), norm_standard(x))
+
+    norm_standard.weight.data.fill_(3.0)
+    norm_offset.weight.data.fill_(3.0)
+    norm_standard.reset_parameters()
+    norm_offset.reset_parameters()
+
+    assert torch.equal(norm_standard.weight, torch.ones(16))
+    assert torch.equal(norm_offset.weight, torch.zeros(16))
+    torch.testing.assert_close(norm_offset(x), norm_standard(x))

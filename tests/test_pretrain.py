@@ -1,5 +1,6 @@
 # Copyright Lightning AI. Licensed under the Apache License 2.0, see LICENSE file.
 
+import math
 import os
 from contextlib import redirect_stdout
 from io import StringIO
@@ -14,6 +15,7 @@ from torch.utils.data import DataLoader
 from litgpt import pretrain
 from litgpt.args import EvalArgs, TrainArgs
 from litgpt.config import Config
+from litgpt.model import GPT, RMSNorm
 from litgpt.pretrain import initialize_weights
 from litgpt.utils import _RunIf
 
@@ -129,3 +131,48 @@ def test_initialize_weights(strategy, expected):
     initialize_weights(fabric_mock, model, n_layer=2, n_embd=8)
     assert model.reset_parameters.call_count == int(expected)
     assert model.child.reset_parameters.call_count == int(expected)
+
+
+def test_initialize_weights_gptneox_mlp_and_gemma_rmsnorm():
+    fabric_mock = Mock()
+    fabric_mock.strategy = Mock(spec=SingleDeviceStrategy)
+
+    n_layer, n_embd = 4, 16
+    expected_proj_std = 1 / math.sqrt(n_embd) / n_layer
+
+    neox_model = GPT(
+        Config(
+            block_size=8,
+            padded_vocab_size=32,
+            n_layer=n_layer,
+            n_head=2,
+            n_embd=n_embd,
+            mlp_class_name="GptNeoxMLP",
+        )
+    )
+    initialize_weights(fabric_mock, neox_model, n_layer=n_layer, n_embd=n_embd)
+    for block in neox_model.transformer.h:
+        assert block.mlp.proj.reset_parameters.keywords["std"] == pytest.approx(expected_proj_std)
+        assert block.attn.proj.reset_parameters.keywords["std"] == pytest.approx(expected_proj_std)
+
+    gemma_model = GPT(
+        Config(
+            name="Gemma-test",
+            block_size=8,
+            padded_vocab_size=32,
+            n_layer=2,
+            n_head=2,
+            n_embd=n_embd,
+            norm_class_name="RMSNorm",
+            mlp_class_name="GemmaMLP",
+        )
+    )
+    for mod in gemma_model.modules():
+        if isinstance(mod, RMSNorm):
+            mod.weight.data.fill_(1.0)
+    initialize_weights(fabric_mock, gemma_model, n_layer=2, n_embd=n_embd)
+    rmsnorms = [mod for mod in gemma_model.modules() if isinstance(mod, RMSNorm)]
+    assert len(rmsnorms) > 0
+    for mod in rmsnorms:
+        assert mod.add_unit_offset is True
+        assert torch.equal(mod.weight, torch.zeros_like(mod.weight))
