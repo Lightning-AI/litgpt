@@ -23,15 +23,17 @@ def convert_pretrained_checkpoint(checkpoint_dir: Path, output_dir: Path) -> Non
     checkpoint_dir = extend_checkpoint_dir(checkpoint_dir)
     pprint(locals())
 
-    if output_dir.is_dir() and output_dir.glob("*"):
+    if output_dir.is_dir() and any(output_dir.iterdir()):
         raise FileExistsError(
             f"The output folder exists and is not empty: {str(output_dir)}."
             " Please delete it first or choose a different name."
         )
 
-    output_dir.mkdir(parents=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_file = checkpoint_dir / "lit_model.pth"
     output_checkpoint_file = output_dir / "lit_model.pth"
+    # fail if another process has claimed the same output directory since the check above
+    output_checkpoint_file.touch(exist_ok=False)
 
     # TODO: Consolidate sharded checkpoint if applicable
     # Extract the model state dict and save to output folder
