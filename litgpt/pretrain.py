@@ -23,7 +23,7 @@ from litgpt.args import EvalArgs, LogArgs, TrainArgs
 from litgpt.config import name_to_config
 from litgpt.constants import _TORCH_EQUAL_2_7, _TORCH_EQUAL_2_8
 from litgpt.data import DataModule, TinyLlama
-from litgpt.model import GPT, Block, CausalSelfAttention, Config, LLaMAMLP
+from litgpt.model import GPT, Block, CausalSelfAttention, Config, GptNeoxMLP, LLaMAMLP
 from litgpt.parser_config import save_hyperparameters
 from litgpt.types import LoggerChoice
 from litgpt.utils import (
@@ -489,7 +489,7 @@ def initialize_weights(fabric: L.Fabric, model: GPT, n_layer: int, n_embd: int) 
 
     # need a separate loop because `mod.proj` below is a `nn.Linear` too
     for mod in model.modules():
-        if isinstance(mod, (LLaMAMLP, CausalSelfAttention)):
+        if isinstance(mod, (GptNeoxMLP, LLaMAMLP, CausalSelfAttention)):
             mod.proj.reset_parameters = partial(init_weights, mod.proj, std=(1 / math.sqrt(n_embd) / n_layer))
 
     if not isinstance(fabric.strategy, FSDPStrategy):

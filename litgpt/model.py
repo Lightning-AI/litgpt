@@ -1307,7 +1307,7 @@ class RMSNorm(torch.nn.Module):
 
     def __init__(self, size: int, dim: int = -1, eps: float = 1e-6, add_unit_offset: bool = False) -> None:
         super().__init__()
-        self.weight = torch.nn.Parameter(torch.ones(size))
+        self.weight = torch.nn.Parameter(torch.zeros(size) if add_unit_offset else torch.ones(size))
         self.eps = eps
         self.dim = dim
         self.add_unit_offset = add_unit_offset
@@ -1322,4 +1322,7 @@ class RMSNorm(torch.nn.Module):
         return (x_normed * weight.float()).to(dtype=dtype)
 
     def reset_parameters(self) -> None:
-        torch.nn.init.ones_(self.weight)
+        if self.add_unit_offset:
+            torch.nn.init.zeros_(self.weight)
+        else:
+            torch.nn.init.ones_(self.weight)
