@@ -115,8 +115,10 @@ class Falcon(PromptStyle):
 
 
 class Falcon3(PromptStyle):
+    # https://huggingface.co/tiiuae/Falcon3-7B-Instruct (tokenizer_config.json chat_template)
     def apply(self, prompt: str, *, sys_prompt: str | None = None, **kwargs: str) -> str:
-        return f"<|user|>\n{prompt}<|endoftext|>\n<|assistant|>\n"
+        system = f"<|system|>\n{sys_prompt}\n" if sys_prompt else ""
+        return f"{system}<|user|>\n{prompt}\n<|assistant|>\n"
 
     def stop_tokens(self, tokenizer: "Tokenizer") -> tuple[list[int], ...]:
         return (
