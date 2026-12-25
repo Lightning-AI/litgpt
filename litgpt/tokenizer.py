@@ -161,8 +161,27 @@ class Tokenizer:
     def decode_stream(self, token_stream: Iterable[torch.Tensor], device: torch.device | None = None) -> Iterator[str]:
         if self.backend == "huggingface":
             try:
-                for token in token_stream:
-                    yield self.decode(token)
+                tokens = iter(token_stream)
+                for token in tokens:
+                    text = self.decode(token)
+                    # A byte-level tokenizer may split a UTF-8 character across tokens.
+                    # Hold a trailing replacement character until we can decode the bytes together.
+                    while text.endswith("\ufffd"):
+                        next_token = next(tokens, None)
+                        if next_token is None:
+                            break
+                        if token.numel() >= 4:
+                            # At most three bytes of UTF-8 can be unfinished. Keep that much
+                            # context and skip the already emitted part of this smaller window.
+                            yield text[:-1]
+                            token = token[-3:]
+                            offset = len(self.decode(token)) - 1
+                        else:
+                            yield ""  # Keep one chunk per token for the chat CLI's token count.
+                            offset = 0
+                        token = torch.cat((token.reshape(-1), next_token.reshape(-1)))
+                        text = self.decode(token)[offset:]
+                    yield text
             except KeyboardInterrupt:
                 return
         elif self.backend == "sentencepiece":
