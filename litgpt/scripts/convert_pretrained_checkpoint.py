@@ -41,7 +41,6 @@ def convert_pretrained_checkpoint(checkpoint_dir: Path, output_dir: Path) -> Non
         loaded_state_dict = full_checkpoint["model"]
         converted_state_dict = {}
         for param_name, param in loaded_state_dict.items():
-            saver.store_early(param)
             # remove prefix for compiled model (if any)
             param_name = param_name.replace("_orig_mod.", "")
             converted_state_dict[param_name] = param
