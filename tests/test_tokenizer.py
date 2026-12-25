@@ -10,11 +10,14 @@ import pytest
 from huggingface_hub import snapshot_download
 from huggingface_hub.errors import GatedRepoError
 from tokenizers import Tokenizer as HFTokenizer
+from tokenizers import decoders, pre_tokenizers
 from tokenizers.models import BPE
 from transformers import AutoTokenizer
 
 import litgpt.config as config_module
-from litgpt import PromptStyle, Tokenizer
+from litgpt import GPT, LLM, Config, PromptStyle, Tokenizer
+from litgpt.api import Preprocessor
+from litgpt.prompts import Default
 
 # Tokenizer/config assets only — never weights, so `*.safetensors`/`*.bin` are skipped.
 _TOKENIZER_FILES = (
@@ -106,6 +109,46 @@ def test_tokenizer_against_hf(config, tmp_path):
         if ours.apply_decoding_fix and decoded_output[0] == " ":
             decoded_output = decoded_output[1:]  # the "hack" adds an empty space to the beginning
         assert decoded_output == ours.decode(actual), type(theirs)
+
+
+@pytest.fixture
+def bytelevel_tokenizer(tmp_path):
+    # With no BPE merges, each byte of a multi-byte character is a separate token.
+    vocab = {char: i for i, char in enumerate(sorted(pre_tokenizers.ByteLevel.alphabet()))}
+    processor = HFTokenizer(BPE(vocab, []))
+    processor.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    processor.decoder = decoders.ByteLevel()
+    processor.save(str(tmp_path / "tokenizer.json"))
+    return Tokenizer(tmp_path)
+
+
+def test_decode_stream_split_utf8(bytelevel_tokenizer):
+    tokenizer = bytelevel_tokenizer
+    ids = tokenizer.encode("a中文😃b")
+    chunks = list(tokenizer.decode_stream(ids.split(1)))
+    assert "".join(chunks) == tokenizer.decode(ids) == "a中文😃b"
+    assert len(chunks) == len(ids)  # The chat CLI counts generated tokens by counting chunks.
+
+    # A stream stopped partway through the emoji should still match non-streaming decoding.
+    truncated = ids[:-2]
+    assert "".join(tokenizer.decode_stream(truncated)) == tokenizer.decode(truncated)
+
+
+def test_decode_stream_literal_replacement_characters(bytelevel_tokenizer):
+    # A run of literal replacement characters should not buffer the entire response.
+    text = "\ufffd" * 12
+    ids = bytelevel_tokenizer.encode(text)
+    chunks = list(bytelevel_tokenizer.decode_stream(ids))
+    assert "".join(chunks) == text
+    assert any(chunks[:4])
+
+
+def test_generate_stream_split_utf8(bytelevel_tokenizer):
+    model = GPT(Config(block_size=32, n_layer=1, n_head=2, n_embd=8, vocab_size=bytelevel_tokenizer.vocab_size))
+    llm = LLM(model, preprocessor=Preprocessor(bytelevel_tokenizer), prompt_style=Default())
+    ids = bytelevel_tokenizer.encode("a中文😃b")
+    with mock.patch("litgpt.generate.base.sample", side_effect=ids.split(1)):
+        assert "".join(llm.generate("x", max_new_tokens=len(ids), stream=True)) == "a中文😃b"
 
 
 def test_tokenizer_input_validation():

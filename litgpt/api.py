@@ -543,8 +543,7 @@ class LLM(torch.nn.Module):
             if return_as_token_ids:
                 yield from outputs
             else:
-                for output in outputs:
-                    yield self.preprocessor.decode(output)
+                yield from self.tokenizer.decode_stream(outputs)
             return
 
         if stream:
