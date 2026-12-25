@@ -9,6 +9,7 @@ from litgpt import Config
 from litgpt.prompts import (
     Alpaca,
     Default,
+    Falcon3,
     Llama3,
     Phi3,
     Phi4Reasoning,
@@ -215,3 +216,12 @@ def test_phi4_reasoning_uses_well_formed_im_start_token():
     assert "<|im_start>" not in output
     assert output.startswith("<|im_start|>system<|im_sep|>")
     assert output.count("<|im_start|>") == 3
+
+
+@pytest.mark.parametrize("size", ["1B", "3B", "7B", "10B"])
+def test_falcon3_matches_published_chat_template(size):
+    style = PromptStyle.from_config(Config.from_name(f"Falcon3-{size}-Instruct"))
+    assert isinstance(style, Falcon3)
+    # matches the chat_template in tokenizer_config.json: turns end with a newline, <|endoftext|> only ends the answer
+    assert style.apply("Hi") == "<|user|>\nHi\n<|assistant|>\n"
+    assert style.apply("Hi", sys_prompt="Be brief.") == "<|system|>\nBe brief.\n<|user|>\nHi\n<|assistant|>\n"
