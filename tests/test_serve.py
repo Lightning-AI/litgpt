@@ -9,6 +9,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import asdict
 from pathlib import Path
+from unittest import mock
 
 import psutil
 import pytest
@@ -18,6 +19,7 @@ import yaml
 from lightning.fabric import seed_everything
 
 from litgpt import GPT, Config
+from litgpt.deploy.serve import OpenAISpecLitAPI
 from litgpt.scripts.download import download_from_hub
 from litgpt.utils import _RunIf, kill_process_tree
 
@@ -187,6 +189,37 @@ def test_serve_with_openai_spec(tmp_path):
                 assert "choices" in data, "Response JSON does not contain 'choices'."
                 assert "delta" in data["choices"][0], "Response JSON does not contain 'delta' in 'choices'."
                 assert "content" in data["choices"][0]["delta"], "Response JSON does not contain 'content' in 'delta'."
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ({}, {"temperature": 0.3, "top_p": 0.9, "max_new_tokens": 20}),
+        ({"temperature": None, "top_p": None}, {"temperature": 0.3, "top_p": 0.9, "max_new_tokens": 20}),
+        ({"temperature": 0.7, "top_p": 1.0}, {"temperature": 0.7, "top_p": 1.0, "max_new_tokens": 20}),
+        ({"temperature": 0, "top_p": 0}, {"temperature": 0, "top_p": 0, "max_new_tokens": 20}),
+        ({"max_tokens": 5}, {"temperature": 0.3, "top_p": 0.9, "max_new_tokens": 5}),
+        ({"max_completion_tokens": 6}, {"temperature": 0.3, "top_p": 0.9, "max_new_tokens": 6}),
+        ({"max_tokens": 5, "max_completion_tokens": 6}, {"temperature": 0.3, "top_p": 0.9, "max_new_tokens": 6}),
+    ],
+)
+def test_openai_spec_request_parameters(tmp_path, params, expected):
+    from litserve.specs.openai import ChatCompletionRequest, OpenAISpec
+
+    api = OpenAISpecLitAPI(tmp_path, temperature=0.3, top_p=0.9, max_new_tokens=20, api_path="/predict")
+    api.template = mock.Mock()
+    api.llm = mock.Mock()
+    api.llm.generate.return_value = iter(["Hi"])
+
+    # Same sequence of calls as in the LitServe loops
+    request = ChatCompletionRequest(messages=[{"role": "user", "content": "Hello!"}], **params)
+    context = {}
+    OpenAISpec().populate_context(context, request)
+    inputs = api.decode_request(request, context=context)
+    assert list(api.predict(inputs, context=context)) == ["Hi"]
+
+    kwargs = api.llm.generate.call_args.kwargs
+    assert {name: kwargs[name] for name in expected} == expected
 
 
 @pytest.mark.parametrize(

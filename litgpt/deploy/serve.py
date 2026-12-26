@@ -210,15 +210,27 @@ class OpenAISpecLitAPI(BaseLitAPI):
 
         self.template = Template(self.chat_template)
 
-    def decode_request(self, request: "ChatCompletionRequest") -> Any:
+    def decode_request(self, request: "ChatCompletionRequest", context: dict) -> Any:
+        # LitServe fills the context with the defaults of the request schema (e.g. temperature=0.7). Drop the
+        # sampling parameters that the client did not send, so that the server settings apply to them.
+        for name in ("temperature", "top_p"):
+            if name not in request.model_fields_set:
+                context.pop(name, None)
+
         # Apply chat template to request messages
         return self.template.render(messages=request.messages)
 
     def predict(self, inputs: str, context: dict) -> Any:
         # Extract parameters from context with fallback to instance attributes
-        temperature = context.get("temperature") or self.temperature
-        top_p = context.get("top_p", self.top_p) or self.top_p
-        max_new_tokens = context.get("max_completion_tokens") or self.max_new_tokens
+        # 0 is a valid value for temperature and top_p (greedy decoding), so only fall back on None.
+        temperature = context.get("temperature")
+        if temperature is None:
+            temperature = self.temperature
+        top_p = context.get("top_p")
+        if top_p is None:
+            top_p = self.top_p
+        # `max_tokens` is the deprecated name of `max_completion_tokens`, but many clients still send it.
+        max_new_tokens = context.get("max_completion_tokens") or context.get("max_tokens") or self.max_new_tokens
 
         # Run the model on the input and return the output.
         yield from self.llm.generate(
