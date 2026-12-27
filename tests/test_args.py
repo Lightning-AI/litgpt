@@ -34,3 +34,32 @@ def test_compute_warmup_iters():
     assert train.warmup_iters(devices=1, num_nodes=1, max_iters=20, train_dataloader=range(100)) == 20
     # lr_warmup_fraction rounds up
     assert train.warmup_iters(devices=1, num_nodes=1, max_iters=1000, train_dataloader=range(5)) == 2
+
+
+def test_batch_size_must_be_reachable_by_gradient_accumulation():
+    # A divisible configuration keeps the existing behaviour.
+    train = TrainArgs(global_batch_size=64, micro_batch_size=4)
+    assert train.batch_size(devices=4, num_nodes=2) == 8
+    assert train.gradient_accumulation_iters(devices=4, num_nodes=2) == 2
+
+    # global_batch_size=10 on 4 devices used to train with an effective batch of 8.
+    train = TrainArgs(global_batch_size=10, micro_batch_size=2)
+    with pytest.raises(ValueError, match="effective global batch size of 8"):
+        train.gradient_accumulation_iters(devices=4)
+
+    # global_batch_size=64 with micro_batch_size=24 used to train with an effective batch of 48.
+    train = TrainArgs(global_batch_size=64, micro_batch_size=24)
+    with pytest.raises(ValueError, match="effective global batch size of 48"):
+        train.gradient_accumulation_iters(devices=1)
+
+    # A micro batch larger than the per-rank batch used to fail with a bare assertion.
+    train = TrainArgs(global_batch_size=8, micro_batch_size=4)
+    with pytest.raises(ValueError, match="effective global batch size of 0"):
+        train.gradient_accumulation_iters(devices=4, num_nodes=2)
+
+
+def test_batch_sizes_must_be_positive():
+    with pytest.raises(ValueError, match="global_batch_size.*must be positive"):
+        TrainArgs(global_batch_size=0)
+    with pytest.raises(ValueError, match="micro_batch_size.*must be positive"):
+        TrainArgs(micro_batch_size=0)
