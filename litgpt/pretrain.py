@@ -321,13 +321,12 @@ def fit(
     max_tokens_per_device = train.max_tokens // fabric.world_size
     tokens_per_iter = train.micro_batch_size * model.max_seq_length
     max_iters = max_tokens_per_device // tokens_per_iter
-    log_iter_interval = train.log_interval * train.gradient_accumulation_iters(devices, num_nodes)
+    accumulation_iters = train.gradient_accumulation_iters(devices, num_nodes)
+    log_iter_interval = train.log_interval * accumulation_iters
     initial_iter = state["iter_num"]
     train_iterator = CycleIterator(train_dataloader)
 
-    running_loss = RunningMean(window=train.gradient_accumulation_iters(devices, num_nodes), sync_on_compute=False).to(
-        fabric.device
-    )
+    running_loss = RunningMean(window=accumulation_iters, sync_on_compute=False).to(fabric.device)
     fabric.barrier()
     total_t0 = time.perf_counter()
 
@@ -337,26 +336,27 @@ def fit(
         if state["iter_num"] >= max_iters:
             break
 
-        # determine and set the learning rate for this iteration
-        lr = get_lr(optimizer.defaults["lr"], state["iter_num"], warmup_iters, max_iters, train.min_lr)
-        for param_group in optimizer.param_groups:
-            param_group["lr"] = lr
-
         state["iter_num"] += 1
         iter_t0 = time.perf_counter()
 
         input_ids = train_data[:, 0 : model.max_seq_length].contiguous().long()
         targets = train_data[:, 1 : (model.max_seq_length + 1)].contiguous().long()
 
-        is_accumulating = state["iter_num"] % train.gradient_accumulation_iters(devices, num_nodes) != 0
+        is_accumulating = state["iter_num"] % accumulation_iters != 0
         with fabric.no_backward_sync(model, enabled=is_accumulating):
             logits = model(input_ids)
             loss = chunked_cross_entropy(logits, targets)
-            fabric.backward(loss / train.gradient_accumulation_iters(devices, num_nodes))
+            fabric.backward(loss / accumulation_iters)
 
         running_loss.update(loss.detach())
 
         if not is_accumulating:
+            # Sample the schedule at the start of the effective batch, independent of micro-batch size.
+            step_start = state["iter_num"] - accumulation_iters
+            lr = get_lr(optimizer.defaults["lr"], step_start, warmup_iters, max_iters, train.min_lr)
+            for param_group in optimizer.param_groups:
+                param_group["lr"] = lr
+
             fabric.clip_gradients(model, optimizer, max_norm=train.max_norm)
             optimizer.step()
             optimizer.zero_grad()

@@ -129,3 +129,34 @@ def test_initialize_weights(strategy, expected):
     initialize_weights(fabric_mock, model, n_layer=2, n_embd=8)
     assert model.reset_parameters.call_count == int(expected)
     assert model.child.reset_parameters.call_count == int(expected)
+
+
+@pytest.mark.parametrize(("micro_batch_size", "start_step"), [(4, 0), (1, 0), (1, 2)])
+def test_learning_rate_per_optimizer_step(tmp_path, micro_batch_size, start_step):
+    fabric = pretrain.L.Fabric(accelerator="cpu", devices=1)
+    model = pretrain.GPT(Config(block_size=4, n_layer=1, n_embd=8, n_head=1, padded_vocab_size=16))
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    learning_rates = []
+    optimizer.register_step_pre_hook(lambda opt, args, kwargs: learning_rates.append(opt.param_groups[0]["lr"]))
+    model, optimizer = fabric.setup(model, optimizer)
+
+    train = TrainArgs(
+        global_batch_size=4,
+        micro_batch_size=micro_batch_size,
+        max_tokens=64,
+        max_norm=1.0,
+        lr_warmup_steps=2,
+        min_lr=0.02,
+        save_interval=None,
+    )
+    state = {
+        "model": model,
+        "optimizer": optimizer,
+        "iter_num": start_step * train.gradient_accumulation_iters(devices=1),
+        "step_count": start_step,
+    }
+    loader = DataLoader(torch.arange(80).view(16, 5) % 16, batch_size=micro_batch_size)
+    pretrain.fit(fabric, 1, state, loader, loader, tmp_path, None, train, EvalArgs(final_validation=False))
+
+    # Two warmup steps, followed by the peak and midpoint of cosine decay.
+    assert learning_rates == pytest.approx([0.0, 0.05, 0.1, 0.06][start_step:])
