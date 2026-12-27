@@ -39,6 +39,11 @@ class TrainArgs:
     min_lr: float = 6e-5
 
     def __post_init__(self) -> None:
+        if self.global_batch_size <= 0:
+            raise ValueError(f"`--train.global_batch_size` must be positive. Got {self.global_batch_size}.")
+        if self.micro_batch_size <= 0:
+            raise ValueError(f"`--train.micro_batch_size` must be positive. Got {self.micro_batch_size}.")
+
         if self.lr_warmup_fraction and self.lr_warmup_steps:
             raise ValueError(
                 "Can't provide both `--train.lr_warmup_fraction` and `--train.lr_warmup_steps`. Choose one."
@@ -55,15 +60,40 @@ class TrainArgs:
 
     def gradient_accumulation_iters(self, devices: int, num_nodes: int = 1) -> int:
         """Number of iterations between gradient synchronizations"""
-        gradient_accumulation_iters = self.batch_size(devices, num_nodes) // self.micro_batch_size
-        assert gradient_accumulation_iters > 0
-        return gradient_accumulation_iters
+        if self.micro_batch_size <= 0:
+            raise ValueError(f"`--train.micro_batch_size` must be positive. Got {self.micro_batch_size}.")
+
+        batch_size = self.batch_size(devices, num_nodes)
+        if batch_size % self.micro_batch_size != 0:
+            effective_batch_size = (batch_size // self.micro_batch_size) * self.micro_batch_size * devices * num_nodes
+            raise ValueError(
+                "`--train.global_batch_size` must be divisible by "
+                "`devices * num_nodes * --train.micro_batch_size` so that gradient accumulation "
+                f"reaches the requested global batch size. Got global_batch_size={self.global_batch_size}, "
+                f"micro_batch_size={self.micro_batch_size}, devices={devices}, num_nodes={num_nodes}, "
+                f"which would silently train with an effective global batch size of {effective_batch_size}."
+            )
+        return batch_size // self.micro_batch_size
 
     def batch_size(self, devices: int, num_nodes: int = 1) -> int:
         """Number of samples between optimizer steps per data-parallel rank"""
-        batch_size = self.global_batch_size // (devices * num_nodes)
-        assert batch_size > 0
-        return batch_size
+        if self.global_batch_size <= 0:
+            raise ValueError(f"`--train.global_batch_size` must be positive. Got {self.global_batch_size}.")
+        if devices <= 0 or num_nodes <= 0:
+            raise ValueError(
+                f"`devices` and `num_nodes` must be positive. Got devices={devices}, num_nodes={num_nodes}."
+            )
+
+        world_size = devices * num_nodes
+        if self.global_batch_size % world_size != 0:
+            effective_batch_size = (self.global_batch_size // world_size) * world_size
+            raise ValueError(
+                "`--train.global_batch_size` must be divisible by `devices * num_nodes` so that every "
+                f"data-parallel rank gets the same number of samples. Got global_batch_size={self.global_batch_size}, "
+                f"devices={devices}, num_nodes={num_nodes}, which would silently train with an effective "
+                f"global batch size of {effective_batch_size}."
+            )
+        return self.global_batch_size // world_size
 
     def warmup_iters(self, devices: int, num_nodes: int, max_iters: int, train_dataloader) -> int:
         """Number of iterations to warm up the learning rate."""
