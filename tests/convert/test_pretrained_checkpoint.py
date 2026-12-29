@@ -26,3 +26,13 @@ def test_convert_pretrained_checkpoint(tmp_path, fake_checkpoint_dir):
     }
     converted_checkpoint = torch.load(tmp_path / "converted" / "lit_model.pth")
     assert list(converted_checkpoint.keys()) == ["some.module.weight", "some.other.module.weight"]
+
+
+def test_convert_pretrained_checkpoint_accepts_existing_empty_output_dir(tmp_path, fake_checkpoint_dir):
+    torch.save({"model": {"weight": torch.rand(2, 2)}}, fake_checkpoint_dir / "lit_model.pth")
+    output_dir = tmp_path / "converted"
+    output_dir.mkdir()
+
+    convert_pretrained_checkpoint(checkpoint_dir=fake_checkpoint_dir, output_dir=output_dir)
+
+    assert (output_dir / "lit_model.pth").is_file()

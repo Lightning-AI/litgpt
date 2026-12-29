@@ -23,7 +23,7 @@ def convert_pretrained_checkpoint(checkpoint_dir: Path, output_dir: Path) -> Non
     checkpoint_dir = extend_checkpoint_dir(checkpoint_dir)
     pprint(locals())
 
-    if output_dir.is_dir() and output_dir.glob("*"):
+    if output_dir.is_dir() and any(output_dir.iterdir()):
         raise FileExistsError(
             f"The output folder exists and is not empty: {str(output_dir)}."
             " Please delete it first or choose a different name."
