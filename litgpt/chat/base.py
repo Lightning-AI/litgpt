@@ -13,7 +13,7 @@ from lightning.fabric.plugins import BitsandbytesPrecision
 
 from litgpt.config import Config
 from litgpt.model import GPT
-from litgpt.prompts import PromptStyle, has_prompt_style, load_prompt_style
+from litgpt.prompts import Llama3, PromptStyle, R1Base, has_prompt_style, load_prompt_style
 from litgpt.scripts.merge_lora import merge_lora
 from litgpt.tokenizer import Tokenizer
 from litgpt.utils import (
@@ -76,10 +76,19 @@ def generate(
 
 
 def process_prompt(
-    prompt, model, tokenizer, prompt_style, fabric, temperature, max_new_tokens, top_k, top_p, stop_tokens
+    prompt, model, tokenizer, prompt_style, fabric, temperature, max_new_tokens, top_k, top_p, stop_tokens, history=None
 ):
+    if history is not None:
+        user_message = {"role": "user", "content": prompt}
+        prompt = [*history, user_message]
     prompt = prompt_style.apply(prompt=prompt)
     encoded_prompt = tokenizer.encode(prompt, device=fabric.device)
+
+    if history is not None and encoded_prompt.size(0) + (max_new_tokens or 1) > model.config.block_size:
+        fabric.print(
+            "Conversation exceeds the model context window. Shorten your prompt or enter !reset to start over."
+        )
+        return
 
     if max_new_tokens is None:
         max_returned_tokens = model.max_seq_length
@@ -87,6 +96,8 @@ def process_prompt(
         first_turn = model.mask_cache is None
         max_returned_tokens = encoded_prompt.size(0) + max_new_tokens
         if first_turn or max_returned_tokens > model.max_seq_length:
+            if history is not None and not first_turn:
+                model.clear_kv_cache()
             model.max_seq_length = max_returned_tokens
             model.set_kv_cache(batch_size=1, device=fabric.device)
 
@@ -106,11 +117,16 @@ def process_prompt(
     t0 = time.perf_counter()
 
     tokens_generated = 0
+    reply: list[str] = []
     for tok in token_generator:
+        if history is not None:
+            reply.append(tok)
         tokens_generated += 1
         fabric.print(tok, end="", flush=True)
 
     t = time.perf_counter() - t0
+    if history is not None:
+        history.extend([user_message, {"role": "assistant", "content": "".join(reply)}])
 
     for block in model.transformer.h:
         block.attn.kv_cache.reset_parameters()
@@ -121,7 +137,24 @@ def process_prompt(
     fabric.print()
 
 
-def interact(multiline, model, tokenizer, prompt_style, fabric, temperature, max_new_tokens, top_k, top_p, stop_tokens):
+def interact(
+    multiline,
+    model,
+    tokenizer,
+    prompt_style,
+    fabric,
+    temperature,
+    max_new_tokens,
+    top_k,
+    top_p,
+    stop_tokens,
+    multiturn=False,
+):
+    if multiturn and not isinstance(prompt_style, (Llama3, R1Base)):
+        raise ValueError(
+            f"{type(prompt_style).__name__} does not support multi-turn chat. Use a Llama3 or R1Base prompt style."
+        )
+    history: list[dict[str, str]] | None = [] if multiturn else None
     while True:
         try:
             if not multiline:
@@ -143,8 +176,23 @@ def interact(multiline, model, tokenizer, prompt_style, fabric, temperature, max
         if not prompt or prompt.lower() in ("!quit", "!exit"):
             break
 
+        if history is not None and prompt.lower() == "!reset":
+            history.clear()
+            fabric.print("Conversation reset.")
+            continue
+
         process_prompt(
-            prompt, model, tokenizer, prompt_style, fabric, temperature, max_new_tokens, top_k, top_p, stop_tokens
+            prompt,
+            model,
+            tokenizer,
+            prompt_style,
+            fabric,
+            temperature,
+            max_new_tokens,
+            top_k,
+            top_p,
+            stop_tokens,
+            history=history,
         )
 
 
@@ -160,6 +208,7 @@ def main(
     precision: str | None = None,
     compile: bool = False,
     multiline: bool = False,
+    multiturn: bool = False,
     access_token: str | None = None,
 ) -> None:
     """Chat with a model.
@@ -192,6 +241,8 @@ def main(
         precision: Indicates the Fabric precision setting to use.
         compile: Whether to use compilation to speed up token generation. Will increase startup time.
         multiline: Whether to support multiline input prompts.
+        multiturn: Include previous prompts and replies in each turn (Llama3 and R1Base prompt styles).
+            Enter !reset to clear the conversation. History is kept only for this chat.
         access_token: Optional API token to access models with restrictions.
     """
     checkpoint_dir = extend_checkpoint_dir(checkpoint_dir)
@@ -253,11 +304,15 @@ def main(
     else:
         exit_instruction = "To exit, press 'Enter' on an empty prompt."
 
+    if multiturn:
+        exit_instruction += " Enter '!reset' to clear the conversation."
+
     print(f"Now chatting with {config.name}.\n{exit_instruction}\n")
     L.seed_everything(1234)
 
     interact(
         multiline=multiline,
+        multiturn=multiturn,
         model=model,
         tokenizer=tokenizer,
         prompt_style=prompt_style,

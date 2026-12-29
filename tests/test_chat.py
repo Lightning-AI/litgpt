@@ -17,6 +17,7 @@ import yaml
 import litgpt.chat.base as chat
 import litgpt.generate.base as generate
 from litgpt import Config, Tokenizer
+from litgpt.prompts import Alpaca, Llama3, R1Base
 from litgpt.utils import auto_download_checkpoint, save_config
 
 skip_in_ci_on_macos = pytest.mark.skipif(
@@ -136,6 +137,7 @@ def test_cli():
     output = subprocess.check_output(args)
     output = str(output.decode())
     assert "Chat with a model" in output
+    assert "--multiturn" in output
 
 
 @skip_in_ci_on_macos
@@ -204,3 +206,54 @@ def test_litgpt_generate_endtoend():
     assert "Hello World!" in captured_output.getvalue(), (
         f"Expected output not found. Got:\n{captured_output.getvalue()}"
     )
+
+
+@pytest.mark.parametrize("prompt_style", [Llama3(), R1Base()])
+@pytest.mark.parametrize("multiturn", [False, True])
+def test_chat_history(monkeypatch, prompt_style, multiturn):
+    inputs = ["Hello", "Again", *(["!reset"] if multiturn else []), "Bye", "!quit"]
+    monkeypatch.setattr("builtins.input", Mock(side_effect=inputs))
+    tokenizer = Mock()
+    tokenizer.encode.side_effect = [torch.arange(n) for n in (3, 7, 3)]
+    tokenizer.decode_stream.side_effect = [iter(["Hi", " there"]), iter(["Hi"]), iter(["Bye"])]
+    model = MagicMock(mask_cache=None)
+    model.config.block_size = 32
+    fabric = Mock(device=torch.device("cpu"))
+    with patch.object(chat, "generate"):
+        chat.interact(False, model, tokenizer, prompt_style, fabric, 1, 4, 1, 1, (), multiturn=multiturn)
+
+    prompts_seen = [call.args[0] for call in tokenizer.encode.call_args_list]
+    conversation = [
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Hi there"},
+        {"role": "user", "content": "Again"},
+    ]
+    assert prompts_seen == [
+        prompt_style.apply("Hello"),
+        prompt_style.apply(conversation if multiturn else "Again"),
+        prompt_style.apply("Bye"),
+    ]
+
+
+@pytest.mark.parametrize("max_new_tokens", [3, None])
+def test_multiturn_context_limit(monkeypatch, max_new_tokens):
+    monkeypatch.setattr(
+        "builtins.input", Mock(side_effect=["Hi", "!submit", "Too long", "!submit", "OK", "!submit", "!quit"])
+    )
+    model = MagicMock(mask_cache=None, max_seq_length=10)
+    model.config.block_size = 10
+    tokenizer = Mock()
+    tokenizer.encode.side_effect = [torch.arange(n) for n in (3, 10, 7)]
+    tokenizer.decode_stream.side_effect = [iter(["Hello"]), iter(["Yes"])]
+    fabric = Mock(device=torch.device("cpu"))
+    with patch.object(chat, "generate") as generate_mock:
+        chat.interact(True, model, tokenizer, Llama3(), fabric, 1, max_new_tokens, 1, 1, (), multiturn=True)
+    assert generate_mock.call_count == 2
+    assert any("!reset" in str(call) for call in fabric.print.call_args_list)
+    last_prompt = tokenizer.encode.call_args.args[0]
+    assert "Hello" in last_prompt and "OK" in last_prompt and "Too long" not in last_prompt
+
+
+def test_multiturn_unsupported_style():
+    with pytest.raises(ValueError, match="Alpaca"):
+        chat.interact(False, Mock(), Mock(), Alpaca(), Mock(), 1, 4, 1, 1, (), multiturn=True)
