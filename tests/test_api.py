@@ -177,6 +177,11 @@ def test_cache_prompt(stream, window):
     assert positions[0] == list(range(6))
     run("567", system="923")
     assert positions[0] == list(range(6))
+    # Loading new weights keeps the non-persistent KV buffers alive.
+    llm.load_state_dict(GPT(config).state_dict())
+    after_load = run("567", system="923")
+    assert positions[0] == list(range(6))
+    assert torch.equal(after_load, run("567", system="923", cache=False))
 
 
 def test_calculate_number_of_devices():

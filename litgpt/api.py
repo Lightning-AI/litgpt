@@ -501,9 +501,10 @@ class LLM(torch.nn.Module):
                 We plan to resolve this in the future.
             cache_prompt: Reuse the shared token prefix of consecutive prompts on the same model.
                 Enable on both calls and finish consuming each stream before the next call.
-                Use only with unchanged weights and full attention. Resizing the KV cache or changing
-                autocast precision discards the prefix. Processing a suffix can change rounding
-                and even greedy output tokens, especially at reduced precision.
+                Use only with unchanged weights and full attention. Loading a model state dict,
+                resizing the KV cache or changing autocast precision discards the prefix.
+                Processing a suffix can change rounding and even greedy output tokens,
+                especially at reduced precision.
         """
         if self.model is None:
             raise AttributeError(

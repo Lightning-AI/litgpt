@@ -1241,6 +1241,11 @@ class KVCache(nn.Module):
         self.max_cache_len = k_shape[2]
         self.cached_prompt: tuple[torch.Tensor, torch.dtype | None] | None = None
 
+    def _load_from_state_dict(self, state_dict: dict, prefix: str, *args: Any, **kwargs: Any) -> None:
+        # Non-persistent buffers can still hold keys and values from the previous weights.
+        self.cached_prompt = None
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
     def forward(self, input_pos: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Writes new values `k` and `v` into the cache at the positions specified
