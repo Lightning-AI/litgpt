@@ -1239,6 +1239,7 @@ class KVCache(nn.Module):
         self.is_sliding_window = is_sliding_window
         self.sliding_window_size = sliding_window_size
         self.max_cache_len = k_shape[2]
+        self.cached_prompt: torch.Tensor | None = None
 
     def forward(self, input_pos: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """
@@ -1256,6 +1257,9 @@ class KVCache(nn.Module):
             k_full, v_full, `(bs, n_query_groups, max_seq_length, head_size)`
 
         """
+        # A new write invalidates any previous prompt until generation finishes.
+        if self.cached_prompt is not None:
+            self.cached_prompt = None
         # move the buffer to the activation dtype for when AMP is used
         if self.k.dtype != k.dtype:
             self.k = self.k.to(k.dtype)
@@ -1289,6 +1293,7 @@ class KVCache(nn.Module):
         return k, v
 
     def reset_parameters(self) -> None:
+        self.cached_prompt = None
         torch.nn.init.zeros_(self.k)
         torch.nn.init.zeros_(self.v)
 

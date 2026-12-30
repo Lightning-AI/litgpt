@@ -78,6 +78,23 @@ Llamas are herbivores and primarily eat grass, leaves, and shrubs. They have a s
 
 
 &nbsp;
+## Reusing a prompt prefix
+
+For a series of questions about the same document, enable `cache_prompt` on each call:
+
+```python
+context = "Report: Sales grew 10% last year, but delivery times doubled."
+for question in ("What changed?", "What risks remain?"):
+    print(llm.generate(f"{context}\n{question}", cache_prompt=True))
+```
+
+LitGPT compares the tokenized prompt, including any system message, with the previous completed prompt.
+It reuses the matching prefix in the existing KV cache and processes at least the final token to predict the response.
+This retains one prompt's token IDs. Finish each stream before starting another request and keep model weights unchanged.
+Calling `generate` without `cache_prompt=True` clears the saved prefix. Sliding-window attention and cache
+reallocation fall back to full prefill. For variable-length requests, a sufficiently large `fixed_kv_cache_size`
+avoids reallocation.
+
 ## Saving models
 
 After finetuning or modifying a model, you can save it to disk using the `.save()` method:

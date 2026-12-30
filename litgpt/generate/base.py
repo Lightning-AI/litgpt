@@ -137,6 +137,7 @@ def generate_fn(
     stop_tokens: tuple[list[int], ...] = (),
     include_prompt: bool,
     include_eos: bool,
+    cached_prefix_length: int = 0,
 ) -> Iterator[torch.Tensor]:
     """
     Generates tokens for a single prompt.
@@ -151,10 +152,13 @@ def generate_fn(
         stop_tokens: A tuple of stop sequences. If any of the sequences are generated, the generation stops early before max_returned_tokens.
         include_prompt: Whether to output the prompt tokens.
         include_eos: Whether to output the stop tokens if generation stops early.
+        cached_prefix_length: Number of leading prompt tokens already in the KV cache.
     """
 
     prompt_size = prompt.size(0)
     device = prompt.device
+    if cached_prefix_length and not 0 <= cached_prefix_length < prompt_size:
+        raise ValueError("cached_prefix_length must leave at least one prompt token to process")
 
     assert max_returned_tokens > prompt_size, (
         f"Not enough space for {prompt_size} prompt tokens in a context length of {max_returned_tokens}."
@@ -174,9 +178,9 @@ def generate_fn(
     # The input_pos for this token is the width of the entire prompt.
     # For subsequent iterations, it's the index in the context for the token that we're generating.
     tokens = []
-    token = prompt
+    token = prompt[cached_prefix_length:]
     prefill_token = True
-    input_pos = torch.arange(0, prompt_size, device=device, dtype=torch.int64)
+    input_pos = torch.arange(cached_prefix_length, prompt_size, device=device, dtype=torch.int64)
     # input_pos_maxp1 introduces data-dependent shapes and control flow.
     # We want to skip if ThunderModules are involved, either directly or wrapped in LightningModule etc.
     input_pos_maxp1 = prompt_size if all(m.__class__.__name__ != "ThunderModule" for m in model.modules()) else None

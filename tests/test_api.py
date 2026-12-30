@@ -12,6 +12,8 @@ import torch
 from lightning.fabric.accelerators import CUDAAccelerator
 
 from litgpt.api import LLM, benchmark_dict_to_markdown_table, calculate_number_of_devices
+from litgpt.config import Config
+from litgpt.model import GPT
 from litgpt.scripts.download import download_from_hub
 from litgpt.utils import _RunIf
 
@@ -78,6 +80,78 @@ def test_generate_token_ids(mock_llm):
     output_ids = mock_llm.generate(prompt, max_new_tokens=10, return_as_token_ids=True)
     assert isinstance(output_ids, torch.Tensor)
     assert output_ids.shape[0] > len(prompt)
+
+
+@pytest.mark.parametrize("stream,window", [(False, None), (True, None), (False, 8)])
+def test_cache_prompt(stream, window):
+    torch.manual_seed(42)
+    config = Config(
+        block_size=32,
+        n_layer=2,
+        n_head=2,
+        n_embd=16,
+        vocab_size=32,
+        padding_multiple=1,
+        sliding_window_size=window,
+        sliding_window_indices=[0, 1] if window else None,
+    )
+    model = GPT(config)
+    preprocessor = MagicMock(device="cpu")
+    preprocessor.tokenizer.eos_id = None
+    preprocessor.encode = lambda text: torch.tensor([int(c) for c in text])
+    style = MagicMock()
+    style.apply = lambda prompt, sys_prompt: sys_prompt + prompt
+    llm = LLM(model=model, preprocessor=preprocessor, prompt_style=style)
+    positions = []
+    model.register_forward_pre_hook(lambda _, args: positions.append(args[1].tolist()))
+
+    def run(prompt, system="123", cache=True):
+        positions.clear()
+        tokens = llm.generate(
+            prompt,
+            sys_prompt=system,
+            max_new_tokens=3,
+            temperature=0.0,
+            return_as_token_ids=True,
+            stream=stream,
+            cache_prompt=cache,
+        )
+        return torch.cat(list(tokens)) if stream else tokens
+
+    expected = run("56", cache=False)
+    run("45")
+    assert positions[0] == [0, 1, 2, 3, 4]
+    assert torch.equal(run("56"), expected)
+    if window:
+        assert positions[0] == list(range(5))
+        return
+    assert positions == [[3, 4], [5], [6]]
+    assert torch.equal(run("56"), expected)
+    assert positions == [[4], [5], [6]]
+    run("5")
+    assert positions[0] == [3]
+    run("56")
+    assert positions[0] == [4]
+    with torch.inference_mode():
+        model.transformer.h[-1].attn.kv_cache.reset_parameters()
+    assert torch.equal(run("56"), expected)
+    assert positions[0] == list(range(5))
+    if stream:
+        partial = llm.generate(
+            "45", sys_prompt="123", max_new_tokens=3, stream=True, cache_prompt=True, return_as_token_ids=True
+        )
+        next(partial)
+        partial.close()
+        assert torch.equal(run("56"), expected)
+        assert positions[0] == list(range(5))
+    run("56", system="923")
+    assert positions[0] == [0, 1, 2, 3, 4]
+    run("567", system="923")  # Growing the KV cache discards the previous prefix.
+    assert positions[0] == list(range(6))
+    run("567", system="923", cache=False)
+    assert positions[0] == list(range(6))
+    run("567", system="923")
+    assert positions[0] == list(range(6))
 
 
 def test_calculate_number_of_devices():
