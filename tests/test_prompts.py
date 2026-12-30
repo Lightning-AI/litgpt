@@ -11,6 +11,7 @@ from litgpt.prompts import (
     Default,
     Llama3,
     Phi3,
+    Phi4Reasoning,
     PromptStyle,
     has_prompt_style,
     load_prompt_style,
@@ -82,6 +83,9 @@ def test_prompt_style_from_config():
     ]
 
     for c in litgpt.config.platypus:
+        model_names.append(c["name"])
+
+    for c in litgpt.config.r1_distill_qwen:
         model_names.append(c["name"])
 
     for model_name in model_names:
@@ -209,3 +213,12 @@ def test_olmoe_prompt_style(model_name):
     # matches the chat template in the tokenizer_config.json of the HF checkpoints
     style = PromptStyle.from_config(Config.from_name(model_name))
     assert style.apply("Hello") == "<|endoftext|><|user|>\nHello\n<|assistant|>\n"
+
+
+def test_phi4_reasoning_uses_well_formed_im_start_token():
+    # Regression test: the first turn previously emitted a malformed "<|im_start>"
+    # token (missing the closing pipe), unlike every other ChatML/Phi-4 template.
+    output = Phi4Reasoning().apply("What is 2 + 2?")
+    assert "<|im_start>" not in output
+    assert output.startswith("<|im_start|>system<|im_sep|>")
+    assert output.count("<|im_start|>") == 3
