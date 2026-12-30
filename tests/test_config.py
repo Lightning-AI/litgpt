@@ -114,3 +114,9 @@ def test_find_multiple():
     assert find_multiple(50254, 128) == 50304
     assert find_multiple(50254, 256) == 50432
     assert find_multiple(50254, 512) == 50688
+
+
+@pytest.mark.parametrize("name", [c["name"] for c in config_module.configs if "Gemma" in c["name"]])
+def test_gemma_norm_eps(name):
+    # all Gemma checkpoints set `rms_norm_eps` to 1e-6, which is not the default in `Config`
+    assert Config.from_name(name).norm_eps == 1e-6
