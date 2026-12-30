@@ -111,29 +111,43 @@ class Alpaca(DataModule):
 
 
 def download_if_missing(file_path: Path, file_url: str, mode: str = "w", stream: bool = False) -> None:
-    """Downloads the raw json data file and saves it in the given destination."""
+    """Downloads the raw json data file and saves it in the given destination.
+
+    The download is written to a ``.part`` file next to the destination and only moved into place once it has
+    completed successfully, so a failed or interrupted download is never mistaken for a complete file on the
+    next call.
+    """
     if file_path.exists() and file_path.stat().st_size > 0:
         return
     if not _REQUESTS_AVAILABLE:
         raise ModuleNotFoundError(str(_REQUESTS_AVAILABLE))
     import requests
 
-    response = requests.get(file_url, stream=stream)
-    with open(file_path, mode, encoding=None if mode == "wb" else "utf-8") as f:
-        if stream:
-            # credit: https://github.com/karpathy/llama2.c/blob/b3c4b6/tinystories.py#L25-L38
-            from tqdm import tqdm
+    partial_path = file_path.with_name(file_path.name + ".part")
+    try:
+        response = requests.get(file_url, stream=stream)
+        response.raise_for_status()
+        with open(partial_path, mode, encoding=None if mode == "wb" else "utf-8") as f:
+            if stream:
+                # credit: https://github.com/karpathy/llama2.c/blob/b3c4b6/tinystories.py#L25-L38
+                from tqdm import tqdm
 
-            pbar = tqdm(
-                desc=str(file_path),
-                total=int(response.headers.get("content-length", 0)),
-                unit="iB",
-                unit_scale=True,
-                unit_divisor=1024,
-            )
-            for data in response.iter_content(chunk_size=1024):
-                size = f.write(data)
-                pbar.update(size)
-            pbar.close()
-        else:
-            f.write(response.text)
+                pbar = tqdm(
+                    desc=str(file_path),
+                    total=int(response.headers.get("content-length", 0)),
+                    unit="iB",
+                    unit_scale=True,
+                    unit_divisor=1024,
+                )
+                try:
+                    for data in response.iter_content(chunk_size=1024):
+                        size = f.write(data)
+                        pbar.update(size)
+                finally:
+                    pbar.close()
+            else:
+                f.write(response.text)
+        partial_path.replace(file_path)
+    except BaseException:
+        partial_path.unlink(missing_ok=True)
+        raise
