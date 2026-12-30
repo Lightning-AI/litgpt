@@ -122,7 +122,7 @@ def test_generate(max_seq_length, speculative_k):
     )
 
     # validate
-    assert out.size(0) == T + max_new_tokens - 1, (out.size(0), T + max_new_tokens - 1)
+    assert out.size(0) == T + max_new_tokens, (out.size(0), T + max_new_tokens)
     assert 0.0 <= acceptance_rate <= 1.0
 
 

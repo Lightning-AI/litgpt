@@ -227,6 +227,9 @@ def generate(
             f"max_seq_length {target_model.max_seq_length} needs to be >= {max_returned_tokens - 1}"
         )
 
+    if speculative_k < 1:
+        raise ValueError(f"speculative_k must be >= 1, got {speculative_k}")
+
     # Step 1: Prefill draft and target models with the prompt.
     input_pos = torch.arange(0, prompt_size, device=device, dtype=torch.int64)
     # We want to skip if ThunderModules are involved, either directly or wrapped in LightningModule etc.
@@ -255,49 +258,59 @@ def generate(
     input_pos = torch.tensor([prompt_size], device=device, dtype=torch.int64)
     input_pos_maxp1 += 1
 
-    # Step 2: Main generation loop.
+    # Step 2: Count the target prefill sample just like any later generated token.
     tokens = []
     total_generated, total_accepted = 0, 0  # Track acceptance statistics
-    while input_pos < max_returned_tokens - 1:
-        # Calculate speculative tokens to generate
-        _speculative_k = min(speculative_k, (max_returned_tokens - input_pos - 1).item())
-
-        # Get new tokens via speculative decoding
-        new_tokens = speculative_decoding(
-            draft_model=draft_model,
-            target_model=target_model,
-            token=token,
-            input_pos=input_pos,
-            input_pos_maxp1=input_pos_maxp1,
-            speculative_k=_speculative_k,
-            temperature=temperature,
-            top_k=top_k,
-            top_p=top_p,
-        )
-
-        # Update statistics
-        accepted_tokens_len = len(new_tokens)
-        total_generated += _speculative_k
-        total_accepted += accepted_tokens_len - 1  # accepted +1 sampled from a target model
-
-        # Process tokens and check for stop condition
-        should_break = False
+    new_tokens = token
+    while True:
+        stop_reached = False
         for new_token in new_tokens:
             if new_token in stop_tokens:
-                should_break = True
+                stop_reached = True
                 break
             tokens.append(new_token)
 
-        if should_break:
+        remaining = max_returned_tokens - prompt_size - len(tokens)
+        if stop_reached or remaining == 0:
             break
 
-        # Update positions for next iteration
-        input_pos.add_(accepted_tokens_len)
-        input_pos_maxp1 += accepted_tokens_len
         token = new_tokens[-1].unsqueeze(0)
+        if remaining == 1:
+            # Only one output slot is left. A speculative round would need an
+            # extra cache position for the draft token, so sample the last token
+            # directly from the target model instead.
+            new_tokens = next_token(
+                target_model,
+                input_pos,
+                token.view(1, -1),
+                input_pos_maxp1=input_pos_maxp1,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+            )
+        else:
+            # A successful round returns up to k draft tokens plus one target
+            # token. Reserve that output slot before constructing the KV inputs.
+            _speculative_k = min(speculative_k, remaining - 1)
+            new_tokens = speculative_decoding(
+                draft_model=draft_model,
+                target_model=target_model,
+                token=token,
+                input_pos=input_pos,
+                input_pos_maxp1=input_pos_maxp1,
+                speculative_k=_speculative_k,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+            )
+            total_generated += _speculative_k
+            total_accepted += len(new_tokens) - 1
+
+        input_pos.add_(len(new_tokens))
+        input_pos_maxp1 += len(new_tokens)
 
     # Finalize generated sequence
-    tokens = torch.stack(tokens)
+    tokens = torch.stack(tokens) if tokens else prompt.new_empty(0)
     if include_prompt:
         tokens = torch.cat([prompt, tokens])
     acceptance_rate = total_accepted / total_generated if total_generated > 0 else 0.0
