@@ -137,6 +137,20 @@ def test_cache_prompt(stream, window):
     assert torch.equal(run("56"), expected)
     assert positions[0] == list(range(5))
     if stream:
+        delayed = llm.generate(
+            "56",
+            sys_prompt="123",
+            max_new_tokens=3,
+            temperature=0.0,
+            stream=True,
+            cache_prompt=True,
+            return_as_token_ids=True,
+        )
+        run("78", system="987")
+        positions.clear()
+        actual = torch.cat(list(delayed))
+        assert positions[0] == list(range(5))
+        assert torch.equal(actual, expected)
         partial = llm.generate(
             "45", sys_prompt="123", max_new_tokens=3, stream=True, cache_prompt=True, return_as_token_ids=True
         )
