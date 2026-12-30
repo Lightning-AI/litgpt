@@ -96,6 +96,10 @@ reallocation, and changes to the autocast dtype or enabled state trigger a full 
 For variable-length requests, a sufficiently large `fixed_kv_cache_size`
 avoids reallocation.
 
+Processing a prompt in pieces can change floating-point rounding, especially with BF16.
+Even greedy decoding can then select different tokens. Leave `cache_prompt` off if you need
+to reproduce the result of processing the entire prompt at once.
+
 ## Saving models
 
 After finetuning or modifying a model, you can save it to disk using the `.save()` method:
