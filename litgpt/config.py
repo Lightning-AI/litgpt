@@ -100,6 +100,8 @@ class Config:
     first_k_dense_replace: int | None = None
     routed_scaling_factor: float = 1.0
     norm_topk_prob: bool = False
+    # MoE router: apply softmax over all experts before selecting the top-k, instead of over the selected ones only
+    softmax_before_topk: bool = False
     # GPT before/after blocks
     scale_embeddings: bool = False
     lm_head_bias: bool = False
@@ -1078,7 +1080,6 @@ olmoe = [
         n_layer=16,
         n_head=16,
         n_embd=2048,
-        n_query_groups=8,
         rotary_percentage=1.0,
         parallel_residual=False,
         bias=False,
@@ -1090,7 +1091,7 @@ olmoe = [
         rope_base=10000,
         n_expert=64,
         n_expert_per_token=8,
-        norm_topk_prob=False,
+        softmax_before_topk=True,
         norm_qk=True,
         norm_qk_type="olmo2",
     ),
@@ -2060,7 +2061,6 @@ mistral = [
         rope_base=1000000,
         n_expert=8,
         n_expert_per_token=2,
-        norm_topk_prob=True,
     ),
     # https://huggingface.co/mistralai/Mixtral-8x22B-Instruct-v0.1/blob/main/config.json
     dict(
@@ -2082,7 +2082,6 @@ mistral = [
         rope_base=1000000,
         n_expert=8,
         n_expert_per_token=2,
-        norm_topk_prob=True,
     ),
 ]
 for c in mistral:
@@ -2920,7 +2919,6 @@ qwen_3_moe = [
         norm_qk=True,
         n_expert=128,
         n_expert_per_token=8,
-        norm_topk_prob=True,
     ),
     # https://huggingface.co/Qwen/Qwen3-30B-A3B-Base/blob/main/config.json
     dict(
@@ -2946,7 +2944,6 @@ qwen_3_moe = [
         norm_qk=True,
         n_expert=128,
         n_expert_per_token=8,
-        norm_topk_prob=True,
     ),
     # https://huggingface.co/Qwen/Qwen3-235B-A22B/blob/main/config.json
     dict(
@@ -2972,7 +2969,6 @@ qwen_3_moe = [
         norm_qk=True,
         n_expert=128,
         n_expert_per_token=8,
-        norm_topk_prob=True,
     ),
 ]
 configs.extend(qwen_3_moe)
@@ -3002,7 +2998,6 @@ qwen_3_2507_thinking_instruct = [
         norm_qk=True,
         n_expert=128,
         n_expert_per_token=8,
-        norm_topk_prob=True,
     ),
     # https://huggingface.co/Qwen/Qwen3-30B-A3B-Thinking-2507/blob/main/config.json
     dict(
@@ -3028,7 +3023,6 @@ qwen_3_2507_thinking_instruct = [
         norm_qk=True,
         n_expert=128,
         n_expert_per_token=8,
-        norm_topk_prob=True,
     ),
     # https://huggingface.co/Qwen/Qwen3-4B-Thinking-2507/blob/main/config.json
     dict(

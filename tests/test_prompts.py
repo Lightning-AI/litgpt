@@ -202,3 +202,10 @@ What can I do there?<|eot_id|><|start_header_id|>assistant<|end_header_id|>
     output = style.apply(msgs)
     simple_output = style.apply(content)
     assert output == simple_output
+
+
+@pytest.mark.parametrize("model_name", ["OLMoE-1B-7B-0924-Instruct", "OLMoE-1B-7B-0924-SFT"])
+def test_olmoe_prompt_style(model_name):
+    # matches the chat template in the tokenizer_config.json of the HF checkpoints
+    style = PromptStyle.from_config(Config.from_name(model_name))
+    assert style.apply("Hello") == "<|endoftext|><|user|>\nHello\n<|assistant|>\n"

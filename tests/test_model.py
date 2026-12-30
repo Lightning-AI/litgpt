@@ -50,6 +50,7 @@ from litgpt.scripts.convert_hf_checkpoint import (
     copy_weights_qwen_2_5,
     copy_weights_qwen_3,
 )
+from litgpt.scripts.convert_lit_checkpoint import copy_weights_olmoe as copy_weights_olmoe_to_hf
 from litgpt.scripts.convert_lit_checkpoint import qkv_reassemble as make_qkv_interleaved
 from litgpt.utils import _RunIf
 
@@ -706,20 +707,19 @@ def test_against_hf_olmoe():
     dtype = torch.float32
 
     # Use a tiny version of the real OLMoE-1B-7B-0924 config so it runs fast.
-    # n_expert is shrunk to 4 (real model has 64) for speed; everything else
-    # matches the actual architecture (GQA 16/8, RMSNorm, SwiGLU MoE).
+    # The sizes are shrunk for speed. `n_query_groups` is not set here, so that it follows the registered config.
     ours_config = Config.from_name(
         "OLMoE-1B-7B-0924",
         padded_vocab_size=10000,
         n_layer=2,
         n_embd=32,
         n_head=8,
-        n_query_groups=4,
         intermediate_size=32,  # dense fallback (not used in MoE blocks)
         moe_intermediate_size=16,  # per-expert hidden dim
         n_expert=4,
         n_expert_per_token=2,
     )
+    assert ours_config.n_query_groups == ours_config.n_head  # OLMoE does not use grouped-query attention
     T = 5
 
     theirs_config = OlmoeConfig(
@@ -752,6 +752,13 @@ def test_against_hf_olmoe():
     ours_y = ours_model(x)
     theirs_y = theirs_model(x)["logits"].to(dtype)
     torch.testing.assert_close(ours_y, theirs_y)
+
+    # converting back gives the original HF weights
+    hf_state_dict = {}
+    copy_weights_olmoe_to_hf(ours_config, hf_state_dict, ours_model.state_dict())
+    assert hf_state_dict.keys() == theirs_state_dict.keys()
+    for name, weight in theirs_state_dict.items():
+        torch.testing.assert_close(hf_state_dict[name], weight)
 
 
 @torch.inference_mode()
