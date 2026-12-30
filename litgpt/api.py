@@ -501,7 +501,8 @@ class LLM(torch.nn.Module):
                 We plan to resolve this in the future.
             cache_prompt: Reuse the shared token prefix of consecutive prompts on the same model.
                 Enable on both calls and finish consuming each stream before the next call.
-                Use only with unchanged weights and full attention. Resizing the KV cache discards the prefix.
+                Use only with unchanged weights and full attention. Resizing the KV cache or changing
+                autocast precision discards the prefix.
         """
         if self.model is None:
             raise AttributeError(
@@ -520,16 +521,22 @@ class LLM(torch.nn.Module):
             caches = [block.attn.kv_cache for block in self.model.transformer.h]
             # Ring buffers can overwrite the start of the prompt during decoding.
             reuse = cache_prompt and not any(cache.is_sliding_window for cache in caches)
+            device_type = input_ids.device.type
+            autocast_dtype = None
+            if reuse and torch.is_autocast_enabled(device_type):
+                autocast_dtype = torch.get_autocast_dtype(device_type)
             cached = caches[0].cached_prompt if reuse and not self.model.training and caches else None
             prefix_length = 0
             if (
                 cached is not None
-                and cached.device == input_ids.device
+                and cached[0].device == input_ids.device
+                and cached[1] == autocast_dtype
                 and all(cache.cached_prompt is cached for cache in caches)
             ):
                 # Even on an exact hit we need the last token to compute next-token logits.
-                n = min(cached.numel(), max(0, prompt_length - 1))
-                mismatch = (cached[:n] != input_ids[:n]).nonzero()
+                cached_ids = cached[0]
+                n = min(cached_ids.numel(), max(0, prompt_length - 1))
+                mismatch = (cached_ids[:n] != input_ids[:n]).nonzero()
                 prefix_length = mismatch[0, 0].item() if mismatch.numel() else n
             if not allocated and not prefix_length:
                 for cache in caches:
@@ -551,7 +558,7 @@ class LLM(torch.nn.Module):
             )
             if reuse:
                 # Share one token snapshot across layers. A reset of any layer invalidates the hit.
-                prompt_snapshot = input_ids.clone()
+                prompt_snapshot = (input_ids.clone(), autocast_dtype)
                 for cache in caches:
                     cache.cached_prompt = prompt_snapshot
 

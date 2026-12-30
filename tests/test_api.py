@@ -130,6 +130,13 @@ def test_cache_prompt(stream, window):
     assert positions == [[3, 4], [5], [6]]
     assert torch.equal(run("56"), expected)
     assert positions == [[4], [5], [6]]
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        run("56")
+        assert positions[0] == list(range(5))
+        run("56")
+        assert positions[0] == [4]
+    assert torch.equal(run("56"), expected)
+    assert positions[0] == list(range(5))
     run("5")
     assert positions[0] == [3]
     run("56")

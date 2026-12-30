@@ -1239,7 +1239,7 @@ class KVCache(nn.Module):
         self.is_sliding_window = is_sliding_window
         self.sliding_window_size = sliding_window_size
         self.max_cache_len = k_shape[2]
-        self.cached_prompt: torch.Tensor | None = None
+        self.cached_prompt: tuple[torch.Tensor, torch.dtype | None] | None = None
 
     def forward(self, input_pos: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """

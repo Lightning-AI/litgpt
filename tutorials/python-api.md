@@ -91,8 +91,9 @@ for question in ("What changed?", "What risks remain?"):
 LitGPT compares the tokenized prompt, including any system message, with the previous completed prompt.
 It reuses the matching prefix in the existing KV cache and processes at least the final token to predict the response.
 This retains one prompt's token IDs. Finish each stream before starting another request and keep model weights unchanged.
-Calling `generate` without `cache_prompt=True` clears the saved prefix. Sliding-window attention and cache
-reallocation fall back to full prefill. For variable-length requests, a sufficiently large `fixed_kv_cache_size`
+Calling `generate` without `cache_prompt=True` clears the saved prefix. Sliding-window attention, cache
+reallocation, and changes to the autocast dtype or enabled state trigger a full prefill.
+For variable-length requests, a sufficiently large `fixed_kv_cache_size`
 avoids reallocation.
 
 ## Saving models
