@@ -14,9 +14,8 @@ from lightning.fabric.accelerators import CUDAAccelerator
 from lightning.fabric.plugins import BitsandbytesPrecision
 from tqdm import tqdm
 
-from litgpt.chat.base import generate as stream_generate_fn
 from litgpt.config import Config, name_to_config
-from litgpt.generate.base import generate as generate_fn
+from litgpt.generate.base import generate_fn
 from litgpt.generate.sequentially import sequential
 from litgpt.generate.tp import tensor_parallel
 from litgpt.model import GPT
@@ -469,6 +468,7 @@ class LLM(torch.nn.Module):
         top_p: float = 1.0,
         return_as_token_ids: bool = False,
         stream: bool = False,
+        cache_prompt: bool = False,
     ) -> str | torch.Tensor:
         """
         Takes a conditioning sequence (prompt) as input and continues to generate as many tokens as requested.
@@ -499,6 +499,12 @@ class LLM(torch.nn.Module):
             stream: If True, returns a generator that yields tokens as they are generated.
                 At the moment, this setting is slower and may use more memory than the non-streaming version.
                 We plan to resolve this in the future.
+            cache_prompt: Reuse the shared token prefix of consecutive prompts on the same model.
+                Enable on both calls and finish consuming each stream before the next call.
+                Use only with unchanged weights and full attention. Loading a model state dict,
+                resizing the KV cache or changing autocast precision discards the prefix.
+                Processing a suffix can change rounding and even greedy output tokens,
+                especially at reduced precision.
         """
         if self.model is None:
             raise AttributeError(
@@ -509,64 +515,73 @@ class LLM(torch.nn.Module):
         prompt_length = input_ids.size(0)
         max_returned_tokens = prompt_length + max_new_tokens
 
-        if not self.kv_cache_initialized:
-            if self.fabric is not None:
-                device = self.fabric.device
-            else:
-                device = self.preprocessor.device
-            self.model.set_kv_cache(batch_size=1, max_seq_length=max_returned_tokens, device=device)
-            self.kv_cache_initialized = True
-
-        # Dynamically grow the kv cache size if necessary
-        if not self.fixed_kv_cache_size and self.prev_generated_seq_length < max_returned_tokens:
-            tmp_device = self.model.mask_cache.device
-            self.model.clear_kv_cache()
-            self.model.set_kv_cache(batch_size=1, max_seq_length=max_returned_tokens, device=tmp_device)
-
-        else:
-            for block in self.model.transformer.h:
-                block.attn.kv_cache.reset_parameters()
-
-        self.prev_generated_seq_length = max_returned_tokens
-        self.model.eval()
-
+        @torch.inference_mode()
         def iterator():
-            outputs = stream_generate_fn(
-                model=self.model,
-                prompt=input_ids,
-                max_returned_tokens=max_returned_tokens,
-                temperature=temperature,
-                top_k=top_k,
-                top_p=top_p,
-                stop_tokens=([self.preprocessor.tokenizer.eos_id],),
-            )
-            if return_as_token_ids:
-                yield from outputs
-            else:
-                for output in outputs:
-                    yield self.preprocessor.decode(output)
-            return
+            # A stream can be created before another request and consumed after it.
+            allocated = self._prepare_kv_cache(max_returned_tokens)
+            self.prev_generated_seq_length = max_returned_tokens
+            caches = [block.attn.kv_cache for block in self.model.transformer.h]
+            # Ring buffers can overwrite the start of the prompt during decoding.
+            reuse = cache_prompt and not any(cache.is_sliding_window for cache in caches)
+            device_type = input_ids.device.type
+            autocast_dtype = None
+            if reuse and torch.is_autocast_enabled(device_type):
+                autocast_dtype = torch.get_autocast_dtype(device_type)
+            cached = caches[0].cached_prompt if reuse and not self.model.training and caches else None
+            prefix_length = 0
+            if (
+                cached is not None
+                and cached[0].device == input_ids.device
+                and cached[1] == autocast_dtype
+                and all(cache.cached_prompt is cached for cache in caches)
+            ):
+                # Even on an exact hit we need the last token to compute next-token logits.
+                cached_ids = cached[0]
+                n = min(cached_ids.numel(), max(0, prompt_length - 1))
+                mismatch = (cached_ids[:n] != input_ids[:n]).nonzero()
+                prefix_length = mismatch[0, 0].item() if mismatch.numel() else n
+            if not allocated and not prefix_length:
+                for cache in caches:
+                    cache.reset_parameters()
+            self.model.eval()
 
-        if stream:
-            outputs = iterator()
-        else:
-            outputs = generate_fn(
+            eos_id = self.preprocessor.tokenizer.eos_id
+            yield from generate_fn(
                 model=self.model,
                 prompt=input_ids,
                 max_returned_tokens=max_returned_tokens,
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
-                eos_id=self.preprocessor.tokenizer.eos_id,
+                stop_tokens=([eos_id],) if eos_id is not None else (),
                 include_prompt=False,
+                include_eos=not stream,
+                cached_prefix_length=prefix_length,
             )
+            if reuse:
+                # Share one token snapshot across layers. A reset of any layer invalidates the hit.
+                prompt_snapshot = (input_ids.clone(), autocast_dtype)
+                for cache in caches:
+                    cache.cached_prompt = prompt_snapshot
 
         if stream:
-            return outputs
-        elif return_as_token_ids:
-            return outputs
+            return iterator() if return_as_token_ids else (self.preprocessor.decode(token) for token in iterator())
+        outputs = torch.cat(list(iterator()))
+        return outputs if return_as_token_ids else self.preprocessor.decode(outputs)
+
+    def _prepare_kv_cache(self, max_returned_tokens: int) -> bool:
+        """Return whether a fresh, zero-initialized KV cache was allocated."""
+        if not self.kv_cache_initialized or self.model.mask_cache is None:
+            device = self.fabric.device if self.fabric is not None else self.preprocessor.device
+        elif not self.fixed_kv_cache_size and self.model.mask_cache.size(-1) < max_returned_tokens:
+            device = self.model.mask_cache.device
+            self.model.clear_kv_cache()
         else:
-            return self.preprocessor.decode(outputs)
+            return False
+
+        self.model.set_kv_cache(batch_size=1, max_seq_length=max_returned_tokens, device=device)
+        self.kv_cache_initialized = True
+        return True
 
     def _text_to_token_ids(self, prompt: str, sys_prompt: str | None = None) -> torch.Tensor:
         """Utility method to convert a prompt text to token IDs"""
