@@ -208,6 +208,13 @@ What can I do there?<|eot_id|><|start_header_id|>assistant<|end_header_id|>
     assert output == simple_output
 
 
+@pytest.mark.parametrize("model_name", ["OLMoE-1B-7B-0924-Instruct", "OLMoE-1B-7B-0924-SFT"])
+def test_olmoe_prompt_style(model_name):
+    # matches the chat template in the tokenizer_config.json of the HF checkpoints
+    style = PromptStyle.from_config(Config.from_name(model_name))
+    assert style.apply("Hello") == "<|endoftext|><|user|>\nHello\n<|assistant|>\n"
+
+
 def test_phi4_reasoning_uses_well_formed_im_start_token():
     # Regression test: the first turn previously emitted a malformed "<|im_start>"
     # token (missing the closing pipe), unlike every other ChatML/Phi-4 template.

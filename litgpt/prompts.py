@@ -510,6 +510,8 @@ def model_name_to_prompt_style(model_name: str) -> PromptStyle:
         return SmolLM2()
     if re.search(r"salamandra-.*-instruct", model_name):
         return Salamandra()
+    if re.search(r"OLMoE.*-(Instruct|SFT)", model_name):
+        return OLMo()
     return Default()
 
 
