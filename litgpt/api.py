@@ -515,7 +515,8 @@ class LLM(torch.nn.Module):
         @torch.inference_mode()
         def iterator():
             # A stream can be created before another request and consumed after it.
-            self._prepare_kv_cache(max_returned_tokens)
+            allocated = self._prepare_kv_cache(max_returned_tokens)
+            self.prev_generated_seq_length = max_returned_tokens
             caches = [block.attn.kv_cache for block in self.model.transformer.h]
             # Ring buffers can overwrite the start of the prompt during decoding.
             reuse = cache_prompt and not any(cache.is_sliding_window for cache in caches)
@@ -530,7 +531,7 @@ class LLM(torch.nn.Module):
                 n = min(cached.numel(), max(0, prompt_length - 1))
                 mismatch = (cached[:n] != input_ids[:n]).nonzero()
                 prefix_length = mismatch[0, 0].item() if mismatch.numel() else n
-            if not prefix_length:
+            if not allocated and not prefix_length:
                 for cache in caches:
                     cache.reset_parameters()
             self.model.eval()
@@ -559,21 +560,19 @@ class LLM(torch.nn.Module):
         outputs = torch.cat(list(iterator()))
         return outputs if return_as_token_ids else self.preprocessor.decode(outputs)
 
-    def _prepare_kv_cache(self, max_returned_tokens: int) -> None:
+    def _prepare_kv_cache(self, max_returned_tokens: int) -> bool:
+        """Return whether a fresh, zero-initialized KV cache was allocated."""
         if not self.kv_cache_initialized or self.model.mask_cache is None:
-            if self.fabric is not None:
-                device = self.fabric.device
-            else:
-                device = self.preprocessor.device
-            self.model.set_kv_cache(batch_size=1, max_seq_length=max_returned_tokens, device=device)
-            self.kv_cache_initialized = True
-
+            device = self.fabric.device if self.fabric is not None else self.preprocessor.device
         elif not self.fixed_kv_cache_size and self.model.mask_cache.size(-1) < max_returned_tokens:
-            tmp_device = self.model.mask_cache.device
+            device = self.model.mask_cache.device
             self.model.clear_kv_cache()
-            self.model.set_kv_cache(batch_size=1, max_seq_length=max_returned_tokens, device=tmp_device)
+        else:
+            return False
 
-        self.prev_generated_seq_length = max_returned_tokens
+        self.model.set_kv_cache(batch_size=1, max_seq_length=max_returned_tokens, device=device)
+        self.kv_cache_initialized = True
+        return True
 
     def _text_to_token_ids(self, prompt: str, sys_prompt: str | None = None) -> torch.Tensor:
         """Utility method to convert a prompt text to token IDs"""

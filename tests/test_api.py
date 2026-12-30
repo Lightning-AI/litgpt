@@ -13,7 +13,7 @@ from lightning.fabric.accelerators import CUDAAccelerator
 
 from litgpt.api import LLM, benchmark_dict_to_markdown_table, calculate_number_of_devices
 from litgpt.config import Config
-from litgpt.model import GPT
+from litgpt.model import GPT, KVCache
 from litgpt.scripts.download import download_from_hub
 from litgpt.utils import _RunIf
 
@@ -118,7 +118,9 @@ def test_cache_prompt(stream, window):
         )
         return torch.cat(list(tokens)) if stream else tokens
 
-    expected = run("56", cache=False)
+    with patch.object(KVCache, "reset_parameters") as reset:
+        expected = run("56", cache=False)
+        reset.assert_not_called()
     run("45")
     assert positions[0] == [0, 1, 2, 3, 4]
     assert torch.equal(run("56"), expected)
@@ -160,7 +162,9 @@ def test_cache_prompt(stream, window):
         assert positions[0] == list(range(5))
     run("56", system="923")
     assert positions[0] == [0, 1, 2, 3, 4]
-    run("567", system="923")  # Growing the KV cache discards the previous prefix.
+    with patch.object(KVCache, "reset_parameters") as reset:
+        run("567", system="923")  # Growing the KV cache discards the previous prefix.
+        reset.assert_not_called()
     assert positions[0] == list(range(6))
     run("567", system="923", cache=False)
     assert positions[0] == list(range(6))
