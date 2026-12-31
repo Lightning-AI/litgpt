@@ -26,6 +26,9 @@ class Tokenizer:
             from tokenizers import Tokenizer as HFTokenizer
 
             self.processor = HFTokenizer.from_file(str(vocabulary_path))
+            # `tokenizers>=1.0` moved `encode`, `decode`, etc. to the object returned by `compile()`
+            if hasattr(self.processor, "compile"):
+                self.processor = self.processor.compile()
             self.backend = "huggingface"
 
             if (special_tokens_path := checkpoint_dir / "tokenizer_config.json").is_file():
