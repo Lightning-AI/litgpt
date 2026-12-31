@@ -8,7 +8,7 @@ has 78.93 GiB memory in use. Of the allocated memory 76.28 GiB is allocated by P
 is large try setting max_split_size_mb to avoid fragmentation.  See documentation for Memory Management and PYTORCH_CUDA_ALLOC_CONF
 ```
 
-it means that your GPU memory size wasn't big enough for the model and script configuration.
+it means that your GPU memory size wasn't big enough for the model and script configuration. Before launching a run, you can also check per-model VRAM footprints and live cloud GPU options with a login-free estimator such as [FastGPU's Fine-Tuning Cost Calculator](https://fastgpu.co/fine-tuning-cost-calculator).
 
 Here's a few things you can try:
 
