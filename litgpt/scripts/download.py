@@ -51,9 +51,13 @@ def download_from_hub(
         )
         return
 
+    import huggingface_hub._snapshot_download as download
+    import huggingface_hub.constants as constants
     from huggingface_hub import snapshot_download
 
-    if importlib.util.find_spec("hf_transfer") is None:
+    # `huggingface_hub>=1.0` removed `hf_transfer` support
+    supports_hf_transfer = hasattr(constants, "HF_HUB_ENABLE_HF_TRANSFER")
+    if supports_hf_transfer and importlib.util.find_spec("hf_transfer") is None:
         print(
             "It is recommended to install hf_transfer for faster checkpoint download speeds: `pip install hf_transfer`"
         )
@@ -71,14 +75,12 @@ def download_from_hub(
         else:
             raise ValueError(f"Couldn't find weight files for {repo_id}")
 
-    import huggingface_hub._snapshot_download as download
-    import huggingface_hub.constants as constants
-
-    previous = constants.HF_HUB_ENABLE_HF_TRANSFER
-    if _HF_TRANSFER_AVAILABLE and not previous:
-        print("Setting HF_HUB_ENABLE_HF_TRANSFER=1")
-        constants.HF_HUB_ENABLE_HF_TRANSFER = True
-        download.HF_HUB_ENABLE_HF_TRANSFER = True
+    if supports_hf_transfer:
+        previous = constants.HF_HUB_ENABLE_HF_TRANSFER
+        if _HF_TRANSFER_AVAILABLE and not previous:
+            print("Setting HF_HUB_ENABLE_HF_TRANSFER=1")
+            constants.HF_HUB_ENABLE_HF_TRANSFER = True
+            download.HF_HUB_ENABLE_HF_TRANSFER = True
 
     directory = checkpoint_dir / repo_id
     with gated_repo_catcher(repo_id, access_token):
@@ -89,8 +91,9 @@ def download_from_hub(
             token=access_token,
         )
 
-    constants.HF_HUB_ENABLE_HF_TRANSFER = previous
-    download.HF_HUB_ENABLE_HF_TRANSFER = previous
+    if supports_hf_transfer:
+        constants.HF_HUB_ENABLE_HF_TRANSFER = previous
+        download.HF_HUB_ENABLE_HF_TRANSFER = previous
 
     if convert_checkpoint and not tokenizer_only:
         print("Converting checkpoint files to LitGPT format.")

@@ -123,6 +123,23 @@ def test_tokenizer_config_without_tokenizer_class(tmp_path):
     assert tokenizer.apply_decoding_fix is False
 
 
+def test_tokenizer_with_compiled_processor(tmp_path):
+    # `tokenizers>=1.0` returns a `Tokenizer` without `encode`, `decode`, etc. They are on `Tokenizer.compile()`
+    compiled = HFTokenizer(BPE({"a": 0, "b": 1, "ab": 2}, [("a", "b")]))
+    compiled.add_special_tokens(["<s>", "</s>"])
+    compiled.save(str(tmp_path / "tokenizer.json"))
+    with open(tmp_path / "tokenizer_config.json", "w", encoding="utf-8") as fp:
+        json.dump({"add_bos_token": True, "bos_token": "<s>", "eos_token": "</s>"}, fp)
+
+    with mock.patch("tokenizers.Tokenizer.from_file", return_value=SimpleNamespace(compile=lambda: compiled)):
+        tokenizer = Tokenizer(tmp_path)
+
+    assert (tokenizer.bos_id, tokenizer.eos_id, tokenizer.vocab_size) == (3, 4, 3)
+    encoded = tokenizer.encode("aba", eos=True)
+    assert encoded.tolist() == [3, 2, 0, 4]
+    assert tokenizer.decode(encoded[1:-1]).replace(" ", "") == "aba"
+
+
 @pytest.mark.parametrize("use_bos_by_default", (True, False))
 @pytest.mark.parametrize("encode_use_bos", (None, True, False))
 @pytest.mark.parametrize("encode_use_eos", (True, False))
