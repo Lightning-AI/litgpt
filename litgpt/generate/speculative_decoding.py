@@ -18,6 +18,7 @@ from lightning.fabric.plugins import BitsandbytesPrecision
 from litgpt.config import Config
 from litgpt.constants import _BITANDBYTES_AVAILABLE_NOT_EQUAL_0_42_0
 from litgpt.generate.base import multinomial_num_samples_1, next_token, sample_top_p
+from litgpt.generate.base import sample as sample_token
 from litgpt.model import GPT
 from litgpt.prompts import PromptStyle, has_prompt_style, load_prompt_style
 from litgpt.tokenizer import Tokenizer
@@ -98,6 +99,10 @@ def speculative_decoding(
     if speculative_k < 1:
         raise ValueError(f"speculative_k must be >= 1, got {speculative_k}")
 
+    greedy = sample_kwargs.get("temperature", 1.0) <= 0 or sample_kwargs.get("top_p", 1.0) == 0
+    # With the same tokenizer, the two models may still pad their embeddings to different sizes.
+    target_width = target_model.config.padded_vocab_size if greedy and hasattr(target_model, "config") else None
+
     # Step 1: Generate candidate tokens using draft model
     # The draft model autoregressively generates k tokens, keeping track of probabilities
     draft_input_pos = input_pos.clone()
@@ -105,14 +110,18 @@ def speculative_decoding(
     draft_tokens, draft_probs = [], []
     draft_token = token
     for idx in range(speculative_k):
-        logits = draft_model(
+        draft_logits = draft_model(
             idx=draft_token.unsqueeze(0), input_pos=draft_input_pos, input_pos_maxp1=draft_input_pos_maxp1
         )
-        draft_token, draft_prob = sample(logits, **sample_kwargs)
+        if greedy:
+            # The target has to embed the proposed IDs before it can verify them.
+            draft_token = sample_token(draft_logits[..., :target_width], **sample_kwargs)
+        else:
+            draft_token, draft_prob = sample(draft_logits, **sample_kwargs)
+            draft_probs.append(draft_prob)
         draft_input_pos.add_(1)
         draft_input_pos_maxp1 += 1
         draft_tokens.append(draft_token)
-        draft_probs.append(draft_prob)
     draft_tokens = torch.cat(draft_tokens)
 
     # Step 2: Get target model predictions for comparison
@@ -123,6 +132,18 @@ def speculative_decoding(
     target_logits = target_model(
         idx=candidate_tokens.unsqueeze(0), input_pos=candidate_input_pos, input_pos_maxp1=candidate_input_pos_maxp1
     )
+
+    if greedy:
+        # A greedy proposal is accepted exactly when the target would pick the same token.
+        # The correction or bonus token must in turn fit the draft embedding on the next round.
+        target_logits = target_logits[..., : draft_logits.size(-1)]
+        for idx in range(speculative_k):
+            target_token = sample_token(target_logits[:, idx : idx + 1], **sample_kwargs)
+            if draft_tokens[idx] != target_token:
+                return torch.cat((draft_tokens[:idx], target_token))
+
+        draft_model(idx=draft_token.unsqueeze(0), input_pos=draft_input_pos, input_pos_maxp1=draft_input_pos_maxp1)
+        return torch.cat((draft_tokens, sample_token(target_logits, **sample_kwargs)))
 
     # Step 3: Convert target logits to probabilities using same sampling params
     target_probs = []
