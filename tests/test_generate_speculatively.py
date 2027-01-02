@@ -16,6 +16,38 @@ from litgpt import GPT, Config
 from litgpt.utils import _RunIf
 
 
+@pytest.mark.parametrize("kwargs", [{"temperature": 0.0}, {"top_p": 0.0}])
+def test_greedy_verification_stops_at_first_disagreement(kwargs):
+    # Same first choice despite different confidence, then a near tie with opposite winners.
+    draft = Mock(return_value=torch.tensor([[[9.0, 0.0]]]))
+    target = Mock(spec=nn.Module, return_value=torch.tensor([[[2.0, 1.99], [1.99, 2.0], [2.0, 1.99]]]))
+    state = torch.random.get_rng_state()
+    tokens = generate.speculative_decoding(draft, target, torch.tensor([0]), torch.tensor([0]), 1, 2, **kwargs)
+    assert tokens.tolist() == [0, 1]
+    assert torch.equal(state, torch.random.get_rng_state())
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize(("draft_width", "target_width"), [(12, 16), (16, 12)])
+def test_greedy_verification_uses_shared_ids(draft_width, target_width):
+    def model(width):
+        config = Config(
+            block_size=8, n_layer=1, n_head=2, n_embd=16, vocab_size=12, padded_vocab_size=width, lm_head_bias=True
+        )
+        model = GPT(config)
+        model.set_kv_cache(batch_size=1)
+        model.lm_head.weight.zero_()
+        model.lm_head.bias.zero_()
+        model.lm_head.bias[3] = 1
+        model.lm_head.bias[12:] = 2  # Extra rows must never become proposals or bonus tokens.
+        return model
+
+    tokens = generate.speculative_decoding(
+        model(draft_width), model(target_width), torch.tensor([0]), torch.tensor([0]), 1, 2, temperature=0.0
+    )
+    assert tokens.tolist() == [3, 3, 3]
+
+
 def test_speculative_decoding_target_never_accepts_draft_tokens():
     class DraftModel(nn.Module):
         def forward(self, **kwargs):
